@@ -6,6 +6,7 @@
     python tools/analyze_shots.py detail <编号> [路径]    # 单次射门全部指令
     python tools/analyze_shots.py csv    <编号> [路径]   # 逐帧数据导出 CSV
     python tools/analyze_shots.py plot   <编号> [路径]   # 生成球场俯视轨迹图 SVG
+    python tools/analyze_shots.py plot-goals <起> <止> [路径]  # 只给区间内的进球生成 SVG
     python tools/analyze_shots.py sync   [容器名]        # 从仿真容器拉最新数据到 shots_log/
     python tools/analyze_shots.py sync --watch [容器]    # 比赛进行中持续同步
 
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import subprocess
 import sys
@@ -235,9 +237,32 @@ def cmd_csv(path: str, shot_id: int) -> None:
     print(f"已导出 {out}（{len(frames)} 帧，{len(cols)} 列）")
 
 
-def cmd_plot(path: str, shot_id: int) -> None:
-    """生成球场俯视 SVG：球轨迹按速度着色，叠加双方位置与门线。"""
-    rec = load_shot(path, shot_id)
+#: 浅色 / 深色两套配色
+THEMES = {
+    "dark": {
+        "bg": "#1b2b1b", "pitch": "#22331f", "line": "#7fbf7f",
+        "own_goal": "#ffffff", "opp_goal": "#ffff66",
+        "our_robot": "#ff4444", "opp_robot": "#4aa3ff",
+        "text": "#dddddd", "sub_text": "#888888",
+        "start": "#66ddff", "end": "#ff5555",
+    },
+    "light": {
+        "bg": "#ffffff", "pitch": "#eef7ef", "line": "#3f9142",
+        "own_goal": "#37474f", "opp_goal": "#f9a825",
+        "our_robot": "#d32f2f", "opp_robot": "#1976d2",
+        "text": "#24352a", "sub_text": "#6b7f70",
+        "start": "#00897b", "end": "#e53935",
+    },
+}
+
+
+def build_trajectory_svg(rec: dict, theme: str = "light") -> str:
+    """把一条射门记录渲染成球场俯视轨迹图 SVG 字符串。
+
+    球轨迹按速度渐变着色（慢=青，快=红），叠加射门瞬间双方机器人位置与球门线。
+    纯字符串拼接，无外部依赖，可直接嵌入网页。
+    """
+    c = THEMES.get(theme, THEMES["light"])
     frames = rec.get("frames", [])
     meta = rec.get("meta", {})
     res = rec.get("result", {})
@@ -246,38 +271,40 @@ def cmd_plot(path: str, shot_id: int) -> None:
     half_goal = next((f["half_goal"] for f in frames if f.get("half_goal")), 1.3)
     half_l, half_w = goal_x, goal_x * 9.0 / 14.0    # 无场地宽度字段时按 14:9 估算
 
-    scale, pad = 46.0, 40.0
+    scale, pad, top_pad = 46.0, 40.0, 56.0
     w = int(half_l * 2 * scale + pad * 2)
-    h = int(half_w * 2 * scale + pad * 2)
+    h = int(half_w * 2 * scale + pad * 2 + top_pad)
 
     def sx(x):
         return pad + (x + half_l) * scale
 
     def sy(y):
-        return pad + (half_w - y) * scale     # 球场 +y 向上，SVG y 向下
+        return top_pad + (half_w - y) * scale     # 球场 +y 向上，SVG y 向下
 
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" '
-        f'viewBox="0 0 {w} {h}">',
-        f'<rect width="{w}" height="{h}" fill="#1b2b1b"/>',
-        # 场地线
+        f'viewBox="0 0 {w} {h}" font-family="system-ui,-apple-system,Segoe UI,sans-serif">',
+        f'<rect width="{w}" height="{h}" fill="{c["bg"]}"/>',
+        # 场地
         f'<rect x="{sx(-half_l):.1f}" y="{sy(half_w):.1f}" '
         f'width="{half_l*2*scale:.1f}" height="{half_w*2*scale:.1f}" '
-        f'fill="none" stroke="#7fbf7f" stroke-width="2"/>',
-        f'<line x1="{sx(0):.1f}" y1="{sy(half_w):.1f}" '
-        f'x2="{sx(0):.1f}" y2="{sy(-half_w):.1f}" stroke="#7fbf7f" stroke-width="1.5"/>',
+        f'fill="{c["pitch"]}" stroke="{c["line"]}" stroke-width="2"/>',
+        f'<line x1="{sx(0):.1f}" y1="{sy(half_w):.1f}" x2="{sx(0):.1f}" '
+        f'y2="{sy(-half_w):.1f}" stroke="{c["line"]}" stroke-width="1.5" '
+        f'stroke-opacity="0.7"/>',
         f'<circle cx="{sx(0):.1f}" cy="{sy(0):.1f}" r="{1.5*scale:.1f}" '
-        f'fill="none" stroke="#7fbf7f" stroke-width="1.5"/>',
-        # 两个球门
+        f'fill="none" stroke="{c["line"]}" stroke-width="1.5" stroke-opacity="0.7"/>',
+        f'<circle cx="{sx(0):.1f}" cy="{sy(0):.1f}" r="2.5" fill="{c["line"]}"/>',
+        # 两个球门（左边己方，右边对方）
         f'<line x1="{sx(-half_l):.1f}" y1="{sy(half_goal):.1f}" '
         f'x2="{sx(-half_l):.1f}" y2="{sy(-half_goal):.1f}" '
-        f'stroke="#ffffff" stroke-width="6"/>',
+        f'stroke="{c["own_goal"]}" stroke-width="6" stroke-linecap="round"/>',
         f'<line x1="{sx(half_l):.1f}" y1="{sy(half_goal):.1f}" '
         f'x2="{sx(half_l):.1f}" y2="{sy(-half_goal):.1f}" '
-        f'stroke="#ffff66" stroke-width="6"/>',
+        f'stroke="{c["opp_goal"]}" stroke-width="6" stroke-linecap="round"/>',
     ]
 
-    # 球轨迹：逐段按速度着色（慢=青，快=红）
+    # 球轨迹：逐段按速度着色
     speeds = [f["ball"]["spd"] for f in frames
               if f.get("ball") and f["ball"].get("spd") is not None]
     vmax = max(speeds) if speeds else 1.0
@@ -295,53 +322,89 @@ def cmd_plot(path: str, shot_id: int) -> None:
             f'stroke="rgb({r},{g},60)" stroke-width="3" stroke-linecap="round"/>'
         )
 
-    # 起点与终点标记
+    # 起点 / 终点
     pts = [f["ball"] for f in frames if f.get("ball") and f["ball"].get("x") is not None]
     if pts:
         p0, p1 = pts[0], pts[-1]
         parts.append(f'<circle cx="{sx(p0["x"]):.1f}" cy="{sy(p0["y"]):.1f}" '
-                     f'r="6" fill="none" stroke="#66ddff" stroke-width="2"/>')
+                     f'r="6" fill="none" stroke="{c["start"]}" stroke-width="2"/>')
         parts.append(f'<circle cx="{sx(p1["x"]):.1f}" cy="{sy(p1["y"]):.1f}" '
-                     f'r="6" fill="#ff5555"/>')
+                     f'r="6" fill="{c["end"]}"/>')
 
-    # 机器人：射门瞬间（我方实心，对方空心）
+    # 射门瞬间的机器人位置（我方实心带朝向，对方空心）
     pre = rec.get("pre") or {}
     for o in pre.get("ours", []):
         if o.get("x") is None:
             continue
         parts.append(f'<circle cx="{sx(o["x"]):.1f}" cy="{sy(o["y"]):.1f}" '
-                     f'r="9" fill="#ff4444" opacity="0.85"/>')
-        parts.append(f'<line x1="{sx(o["x"]):.1f}" y1="{sy(o["y"]):.1f}" '
-                     f'x2="{sx(o["x"] + 0.55 * __import__("math").cos(o.get("th") or 0)):.1f}" '
-                     f'y2="{sy(o["y"] + 0.55 * __import__("math").sin(o.get("th") or 0)):.1f}" '
-                     f'stroke="#ffffff" stroke-width="2"/>')
+                     f'r="9" fill="{c["our_robot"]}" fill-opacity="0.85"/>')
+        th = o.get("th") or 0.0
+        parts.append(
+            f'<line x1="{sx(o["x"]):.1f}" y1="{sy(o["y"]):.1f}" '
+            f'x2="{sx(o["x"] + 0.55 * math.cos(th)):.1f}" '
+            f'y2="{sy(o["y"] + 0.55 * math.sin(th)):.1f}" '
+            f'stroke="#ffffff" stroke-width="2"/>')
         parts.append(f'<text x="{sx(o["x"]):.1f}" y="{sy(o["y"]) - 14:.1f}" '
-                     f'fill="#ffaaaa" font-size="13" text-anchor="middle">'
-                     f'{o["id"]}</text>')
+                     f'fill="{c["our_robot"]}" font-size="13" font-weight="600" '
+                     f'text-anchor="middle">{o["id"]}</text>')
     for o in pre.get("opps", []):
         if o.get("x") is None:
             continue
         parts.append(f'<circle cx="{sx(o["x"]):.1f}" cy="{sy(o["y"]):.1f}" '
-                     f'r="9" fill="none" stroke="#4aa3ff" stroke-width="2"/>')
+                     f'r="9" fill="none" stroke="{c["opp_robot"]}" '
+                     f'stroke-width="2" stroke-opacity="0.85"/>')
 
-    # 图例 / 摘要
-    legend = (
-        f'射门 #{meta.get("id")}  球员{meta.get("kicker")}  '
-        f'{meta.get("kind")}  {meta.get("duration")}s  {meta.get("frames")}帧  '
-        f'最高球速 {res.get("max_ball_speed")} m/s  '
-        f'越线 {res.get("crossed_goal_line")}  比分 {res.get("score_delta")}'
-    )
-    parts.append(f'<text x="{pad}" y="24" fill="#dddddd" font-size="14">{legend}</text>')
-    parts.append(f'<text x="{pad}" y="{h - 10}" fill="#888888" font-size="12">'
-                 f'轨迹颜色：青=慢  红=快（峰值 {vmax:.1f} m/s）  '
-                 f'红实心=我方  蓝空心=对方  黄线=对方球门</text>')
+    # 标题 / 摘要 / 图例
+    goal_txt = "进球" if res.get("crossed_goal_line") else "未越线"
+    title = (f'射门 #{meta.get("id")}  ·  球员 {meta.get("kicker")}  ·  '
+             f'{meta.get("kind")}  ·  {goal_txt}')
+    parts.append(f'<text x="{pad}" y="24" fill="{c["text"]}" font-size="15" '
+                 f'font-weight="600">{title}</text>')
+    sub = (f'时长 {meta.get("duration")}s  ·  {meta.get("frames")} 帧  ·  '
+           f'最高球速 {res.get("max_ball_speed")} m/s  ·  '
+           f'朝球门净位移 {res.get("toward_goal")} m  ·  '
+           f'比分变化 {res.get("score_delta")}')
+    parts.append(f'<text x="{pad}" y="43" fill="{c["sub_text"]}" font-size="12.5">{sub}</text>')
+    parts.append(f'<text x="{pad}" y="{h - 10}" fill="{c["sub_text"]}" font-size="12">'
+                 f'轨迹颜色：青=慢 红=快（峰值 {vmax:.1f} m/s）　'
+                 f'实心=我方 空心=对方　黄线=对方球门</text>')
     parts.append("</svg>")
+    return "\n".join(parts)
 
+
+def cmd_plot(path: str, shot_id: int, theme: str = "light") -> None:
+    """生成球场俯视 SVG 文件并打印路径。"""
+    rec = load_shot(path, shot_id)
+    svg = build_trajectory_svg(rec, theme=theme)
     os.makedirs(PLOT_DIR, exist_ok=True)
     out = os.path.join(PLOT_DIR, f"shot_{shot_id}_trajectory.svg")
     with open(out, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(parts))
-    print(f"已生成 {out}（{len(frames)} 帧；浏览器双击即可查看）")
+        fh.write(svg)
+    print(f"已生成 {out}（{len(rec.get('frames', []))} 帧；浏览器双击即可查看）")
+
+
+def cmd_plot_goals(path: str, lo: int, hi: int) -> None:
+    """把编号 lo..hi 之间所有**进球**的射门各生成一张轨迹图。"""
+    lo, hi = min(lo, hi), max(lo, hi)
+    picked = []
+    for rec in iter_records(path):
+        sid = rec.get("meta", {}).get("id")
+        if sid is None or not (lo <= sid <= hi):
+            continue
+        if (rec.get("result") or {}).get("crossed_goal_line"):
+            picked.append(rec)
+    if not picked:
+        print(f"编号 {lo}~{hi} 之间没有进球的射门。")
+        return
+    os.makedirs(PLOT_DIR, exist_ok=True)
+    for rec in picked:
+        sid = rec["meta"]["id"]
+        out = os.path.join(PLOT_DIR, f"shot_{sid}_trajectory.svg")
+        with open(out, "w", encoding="utf-8") as fh:
+            fh.write(build_trajectory_svg(rec, theme="light"))
+        print(f"已生成 {out}")
+    print(f"共 {len(picked)} 个进球（编号 "
+          f"{', '.join(str(r['meta']['id']) for r in picked)}）")
 
 
 def main(argv: list[str]) -> None:
@@ -363,6 +426,14 @@ def main(argv: list[str]) -> None:
         if len(argv) < 3:
             raise SystemExit("用法: analyze_shots.py plot <编号> [路径]")
         cmd_plot(find_file(argv[3] if len(argv) > 3 else None), int(argv[2]))
+    elif cmd in ("plot-goals", "goals"):
+        # python tools/analyze_shots.py plot-goals <开始编号> <结束编号> [路径]
+        if len(argv) < 4:
+            raise SystemExit(
+                "用法: analyze_shots.py plot-goals <开始编号> <结束编号> [路径]\n"
+                "  例：plot-goals 1 20   -> 只给 1~20 号里进球的射门各生成一张轨迹图")
+        cmd_plot_goals(find_file(argv[4] if len(argv) > 4 else None),
+                       int(argv[2]), int(argv[3]))
     elif cmd == "sync":
         rest = [a for a in argv[2:] if not a.startswith("--")]
         watch = "--watch" in argv

@@ -68,9 +68,9 @@ python tools/analyze_shots.py sync --watch    # 每 5 秒自动同步，边跑�
 
 ```bash
 python tools/analyze_shots.py list         # 每次射门摘要表
-python tools/analyze_shots.py detail 2     # 指定编号的完整数据 + 首帧预览
-python tools/analyze_shots.py csv    2     # 导出逐帧 CSV（38 列，可用 Excel 画）
-python tools/analyze_shots.py plot   2     # 直接生成球场俯视轨迹图 SVG
+python tools/analyze_shots.py detail 17    # 指定编号的完整数据 + 首帧预览
+python tools/analyze_shots.py csv    17    # 导出逐帧 CSV（38 列，可用 Excel 画）
+python tools/analyze_shots.py plot   17    # 直接生成球场俯视轨迹图 SVG
 ```
 
 > ⚠️ 注意 `list` 读的是**本地 `shots_log/shots.jsonl`**。如果比赛还在跑，
@@ -80,7 +80,7 @@ python tools/analyze_shots.py plot   2     # 直接生成球场俯视轨迹图 S
 
 ```bash
 python tools/analyze_shots.py list D:\备份\shots.jsonl
-python tools/analyze_shots.py plot 2 D:\备份
+python tools/analyze_shots.py plot 17 D:\备份
 ```
 
 `plot` 和 `csv` 的输出统一放在项目下的 **`shot_plots/`** 目录（已加入 `.gitignore`，不会入库）：
@@ -147,6 +147,49 @@ python tools/test_shot_recorder.py
 
 模拟 3 台机器人跑 120 帧、包含两次射门，检查文件生成、字段完整性、速度差分、
 预录帧、射门编号连续性等。全部通过会打印 `全部检查通过 [OK]`。
+
+# 射门记录网页浏览器（推荐用它看数据）
+
+`tools/shot_viewer.py` 起一个本地网页，用浏览器查看所有射门记录——比终端表格直观得多：
+
+```bash
+python tools/shot_viewer.py              # 自动打开浏览器（默认 8765，被占用会自动换端口）
+python tools/shot_viewer.py --sync       # 先从仿真容器拉最新数据再打开
+python tools/shot_viewer.py --port 9000 --no-browser
+```
+
+界面支持：
+
+| 功能 | 说明 |
+|---|---|
+| **分页列表** | 每页 10 条（可切 20/50），**只读当前页需要的行**，不管有 20 条还是 2000 条都一样快 |
+| **只看进球** | 一键切到进球射门（按 `crossed_goal_line` 过滤），用于快速复盘得分 |
+| **摘要列** | 编号、球员、力度来源、时长、帧数、最高球速、总位移、朝球门净位移、距门线、是否进球、比分变化 |
+| **点开详情** | 右侧抽屉：指标卡片（朝球门净位移为负、距门线 >2 m 会标红）+ 射门瞬间球/球员位置 + 我方站位 |
+| **生成轨迹图** | 详情里点「生成轨迹图」，即时渲染球场俯视图并内联显示（浅色主题、球轨迹按速度渐变着色） |
+| **重新加载** | 比赛进行中先 `sync`，再点右上角 ↻，新射门立刻出现 |
+
+配色是浅色系、主题绿（`#2d6a4f` → `#52b788`），左中右三栏信息层级清楚：
+表格看全貌 → 点行看单条 → 生成图看轨迹。
+
+## 实现要点
+
+- **启动只建索引**：扫一遍 `shots.jsonl`，只留每行的 `meta`/`result`/`pre` 摘要与
+  **字节偏移**，3 MB 的逐帧数据不进内存。
+- **按需读取**：翻页/详情/生成图时才用 offset `seek` 到那一行解析。
+- **SVG 复用**：轨迹图直接调 `analyze_shots.build_trajectory_svg()`，与
+  `plot` / `plot-goals` 命令输出完全一致，不会出现两套渲染逻辑。
+- **接口**：`/api/info`、`/api/shots`、`/api/shot/<id>`、`/api/plot/<id>`、
+  `/api/plots`、`/api/reload`。
+
+## 命令行方式（批量出图/无界面时用）
+
+需要把进球射门批量导出成 SVG 文件时：
+
+```bash
+python tools/analyze_shots.py plot-goals 1 20    # 1~20 号里所有进球各出一张 SVG
+python tools/analyze_shots.py plot 17            # 单张
+```
 
 # 无头运行（不开仿真窗口）
 
