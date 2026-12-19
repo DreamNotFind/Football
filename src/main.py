@@ -27,6 +27,7 @@ from .framework.types import KICKING_TEAM_NONE, Context, GameState, SetPlay
 from .param import *
 from .player import Player
 from .utils import angle_to, clamp_inside_field, dist, opponent_goal, own_goal
+from .utils.shot_recorder import ShotRecorder
 
 
 _log = logging.getLogger(__name__)
@@ -123,11 +124,30 @@ class SoccerSimAgent(SoccerAgentMixin, AgentBase):
         store.kickoff_taker = None    # Locked taker ID, reselected for each kickoff
         store.normal_attacker = None
 
+        # 射门数据记录：后台线程写 shots.jsonl，play() 内只做内存采样。
+        store.shot_recorder = ShotRecorder()
+
+    def on_agent_close(self) -> None:
+        """关闭时把未写完的射门数据刷盘，再交给框架收尾。"""
+        try:
+            store = getattr(self.runtime, "_store", None)
+            recorder = getattr(store, "shot_recorder", None) if store else None
+            if recorder is not None:
+                recorder.close()
+        except Exception:
+            _log.warning("shot_recorder close skipped", exc_info=True)
+        super().on_agent_close()
+
     @staticmethod
     def play(context: Context, players: list[Player], store) -> None:
         phase = get_phase(context)
         store.prev_phase = store.cur_phase
         store.cur_phase = phase
+
+        # 每帧采样射门数据（纯内存操作；开关见 SHOT_RECORD_ENABLED）。
+        recorder = getattr(store, "shot_recorder", None)
+        if recorder is not None:
+            recorder.observe(context, players, store, phase.value)
 
         # Draw per-frame visualizations.
         _analyze_and_draw(context, players, store)
@@ -151,6 +171,9 @@ class SoccerSimAgent(SoccerAgentMixin, AgentBase):
         # selecting an attacker who cannot move.
         active: list[Player] = []
         for p in players:
+            # 让 Player 把实际下发的踢球指令直接交给记录器。
+            if recorder is not None:
+                p.recorder = recorder
             ready = p.ensure_ready()
             if p.is_penalized:
                 p.action = "penalized"     # May prepare, but cannot move

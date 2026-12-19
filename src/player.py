@@ -118,6 +118,15 @@ class Player:
         # Cross-frame kick hysteresis state.
         self._kicking: bool = False
 
+        # 最近一次实际下发的踢球指令，供射门数据记录器读取（见 utils/shot_recorder.py）。
+        self.last_kick: dict | None = None
+        # 最近一次射门规划（瞄准点 + 力度来源），供记录器还原决策。
+        self._kick_plan: dict = {}
+        # 力度来源标签，由 _shot_kick_power / _set_play_kick_power 写入。
+        self._power_source: str = "unknown"
+        # 由策略在 init_store 中注入的记录器；None 表示不记录。
+        self.recorder = None
+
         # Cross-frame block/guard hysteresis state.
         self._block_pressing: bool = False
         self._guard_threatened: bool = False
@@ -236,6 +245,10 @@ class Player:
         power_clamped = max(KICK_POWER_MIN, min(KICK_POWER_MAX, power))
         self._kicking = True
         self._backend.kick(direction_body, power_clamped, ball_x_body, ball_y_body)
+        self._record_kick(
+            ctx, kick_direction, direction_body, power_clamped,
+            ball_x_body, ball_y_body,
+        )
 
     def plan_kick(self) -> tuple[float, float] | None:
         """Calculate kick direction and power.
@@ -256,12 +269,54 @@ class Player:
         # position-based gradient.
         kick_power = self._set_play_kick_power()
         if kick_power is None:
-            kick_power = self._shot_kick_power(ball.x)
+            kick_power = self._shot_kick_power()
+        # 记录本次规划的瞄准点与力度来源，供射门数据记录器还原决策过程。
+        self._kick_plan = {"aim": kick_target, "source": self._power_source}
 
         self._draw_kick_target(kick_target)
         return kick_direction, kick_power
 
-    def _shot_kick_power(self, ball_x: float) -> float:
+    def _record_kick(
+        self,
+        ctx: Context,
+        direction_field: float,
+        direction_body: float,
+        power: float,
+        ball_x_body: float,
+        ball_y_body: float,
+    ) -> None:
+        """缓存本次踢球指令并通知记录器；不记录时开销极小。"""
+        plan = getattr(self, "_kick_plan", None) or {}
+        aim = plan.get("aim")
+        kick_info = {
+            "t": ctx.now,
+            "direction_field": direction_field,
+            "direction_body": direction_body,
+            "power": power,
+            "source": plan.get("source") or "manual",
+            "aim": aim,
+            "aims_at_goal": self._aims_at_goal(aim, ctx),
+            "ball_x_body": ball_x_body,
+            "ball_y_body": ball_y_body,
+        }
+        self.last_kick = kick_info
+        recorder = getattr(self, "recorder", None)
+        if recorder is not None:
+            try:
+                recorder.note_kick(self, kick_info)
+            except Exception:
+                pass
+
+    @staticmethod
+    def _aims_at_goal(aim, ctx: Context | None) -> bool | None:
+        """Return whether the aim point lies inside the opponent's goal mouth."""
+        if aim is None or ctx is None:
+            return None
+        goal_x = ctx.field.length / 2.0
+        half_goal = ctx.field.goal_width / 2.0
+        return bool(aim[0] >= goal_x and abs(aim[1]) <= half_goal)
+
+    def _shot_kick_power(self) -> float:
         """Return the normal-shot power gradient for the ball's x position.
 
         The two penalty-area lines split the field in three bands:
@@ -271,11 +326,15 @@ class Player:
         - inside either penalty area or goal area: ``SHOT_POWER_OTHER``
         """
         ctx = self.context
-        if ctx is None:
+        ball = ctx.ball if ctx is not None else None
+        if ctx is None or ball is None:
+            self._power_source = "default_no_context"
             return KICK_POWER_DEFAULT
         edge = ctx.field.length / 2.0 - ctx.field.penalty_area_length
-        if -edge <= ball_x <= edge:
+        if -edge <= ball.x <= edge:
+            self._power_source = "shot_midfield"
             return SHOT_POWER_MIDFIELD
+        self._power_source = "shot_other"
         return SHOT_POWER_OTHER
 
     def _set_play_kick_power(self) -> float | None:
@@ -294,18 +353,20 @@ class Player:
         if game.kicking_team != ctx.team_id:
             return None
         set_play = game.set_play
-        if set_play == SetPlay.THROW_IN:
-            return SET_PLAY_POWER_THROW_IN
-        if set_play == SetPlay.CORNER_KICK:
-            return SET_PLAY_POWER_CORNER_KICK
-        if set_play == SetPlay.GOAL_KICK:
-            return SET_PLAY_POWER_GOAL_KICK
-        if set_play == SetPlay.DIRECT_FREE_KICK:
-            return SET_PLAY_POWER_DIRECT_FREE_KICK
-        if set_play == SetPlay.INDIRECT_FREE_KICK:
-            return SET_PLAY_POWER_INDIRECT_FREE_KICK
-        if set_play == SetPlay.PENALTY_KICK:
-            return SET_PLAY_POWER_PENALTY_KICK
+        mapping = (
+            (SetPlay.THROW_IN, SET_PLAY_POWER_THROW_IN, "set_play_throw_in"),
+            (SetPlay.CORNER_KICK, SET_PLAY_POWER_CORNER_KICK, "set_play_corner"),
+            (SetPlay.GOAL_KICK, SET_PLAY_POWER_GOAL_KICK, "set_play_goal_kick"),
+            (SetPlay.DIRECT_FREE_KICK, SET_PLAY_POWER_DIRECT_FREE_KICK,
+             "set_play_direct_fk"),
+            (SetPlay.INDIRECT_FREE_KICK, SET_PLAY_POWER_INDIRECT_FREE_KICK,
+             "set_play_indirect_fk"),
+            (SetPlay.PENALTY_KICK, SET_PLAY_POWER_PENALTY_KICK, "set_play_penalty"),
+        )
+        for kind, power, label in mapping:
+            if set_play == kind:
+                self._power_source = label
+                return power
         return None
 
     def _goal_target_for_direction(
