@@ -162,16 +162,24 @@ Booster 的 `football3v3_runner/run.py` 本身只跑**物理仿真 + 两个 agen
 # 只检查环境（容器在不在、run.py 有没有、agent 齐不齐）
 python tools/headless_match.py --check
 
-# 我方 vs 默认 AI，最长 5 分钟
+# 直接开跑：我方 vs 默认 AI，一直跑到仿真判定比赛结束（默认不设时限）
 python tools/headless_match.py
 
-# 指定双方、容器、时长
+# 加安全阀：最多 10 分钟，超时主动结束
+python tools/headless_match.py --max-seconds 600
+
+# 指定双方 agent 与容器
 python tools/headless_match.py --teams com.example.test1 com.booster.default3v3ai \
-    --container flotk-k1 --max-seconds 300
+    --container flotk-k1
 
 # 跑完保留 runner（默认会 POST /match/end 并清理进程）
 python tools/headless_match.py --keep-runner
 ```
+
+> 一键跑完的完整流程（默认参数）：检查环境 → 清理旧 runner → 启动 run.py →
+> 等 `/health` 就绪 → `POST /match/start` → 每 3 秒打印比分 → 比赛结束自动
+> `POST /match/end` 收尾 → 导出事件流。全程不需要打开仿真窗口。
+> 用 `Ctrl+C` 也能安全中断（不会误杀仿真容器）。
 
 运行时的输出示例：
 

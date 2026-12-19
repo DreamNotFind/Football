@@ -21,12 +21,15 @@ game-control HTTP 接口（默认 38383）开赛和读比分，前后端都不�
 
 用法
 ----
-    # 我方 vs 默认 AI，最多跑 5 分钟
+    # 默认：我方 vs 默认 AI，一直跑到仿真判定比赛结束
     python tools/headless_match.py
 
-    # 指定双方 agent、容器、时长
+    # 加安全阀：最多跑 10 分钟，超时主动结束
+    python tools/headless_match.py --max-seconds 600
+
+    # 指定双方 agent 与容器
     python tools/headless_match.py --teams com.example.test1 com.booster.default3v3ai \
-        --container flotk-k1 --max-seconds 300
+        --container flotk-k1
 
     # 只检查环境，不开赛
     python tools/headless_match.py --check
@@ -397,8 +400,9 @@ def main(argv: list[str]) -> int:
                         help="仿真容器名，留空则按镜像名自动探测")
     parser.add_argument("--port", type=int, default=38383,
                         help="game-control 端口（容器内），默认 38383")
-    parser.add_argument("--max-seconds", type=int, default=300,
-                        help="最长比赛时间，超过则主动结束；0 表示不限制（默认 300）")
+    parser.add_argument("--max-seconds", type=int, default=0,
+                        help="安全阀：超过该秒数就主动结束比赛。默认 0 = 不限制，"
+                             "一直跑到仿真判定比赛结束")
     parser.add_argument("--health-timeout", type=int, default=90,
                         help="等待 runner 就绪的秒数，默认 90")
     parser.add_argument("--check", action="store_true", help="只检查环境，不开赛")
@@ -441,13 +445,24 @@ def main(argv: list[str]) -> int:
         log("[错误] /match/start 调用失败。")
         return 4
 
-    final_score, finished = monitor(container, args.port, args.max_seconds)
+    interrupted = False
+    try:
+        final_score, finished = monitor(container, args.port, args.max_seconds)
+    except KeyboardInterrupt:
+        # Ctrl+C：先取当前比分，再走正常收尾，避免留下半死的 runner。
+        interrupted = True
+        log("")
+        log("[中断] 收到 Ctrl+C，正在安全收尾（不会影响仿真容器）...")
+        final_score, finished = score_of(container, args.port), False
 
     if not args.keep_runner:
         log("[收尾] POST /match/end 并清理进程")
         api_post(container, "/match/end", args.port)
         time.sleep(2)
-        stop_runner(container)
+        try:
+            stop_runner(container)
+        except KeyboardInterrupt:
+            log("[中断] 清理被再次打断，runner 可能残留；可重跑脚本自动清掉。")
 
     events_path = dump_events(container)
     log("")
