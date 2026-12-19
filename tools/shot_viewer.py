@@ -422,64 +422,37 @@ PAGE_HTML = r"""<!DOCTYPE html>
   .pager .btn { min-width:38px; padding:6px 10px; }
   .pager .cur { background:var(--green-700); color:#fff; border-color:var(--green-700); }
 
-  /* ===== 左右分栏：左列表 / 右（摘要 + 详情） ===== */
+  /* ===== 左右分栏：左边小列表 / 右边详情铺满 ===== */
   .split { display:flex; gap:16px; align-items:flex-start; }
   #listPane { transition:flex .18s ease; }
-  /* 右侧详情区：再横向分成 窄栏摘要 + 宽栏详情 */
-  .detail { display:flex; gap:16px; align-items:flex-start; flex:1 1 0; min-width:0; }
-  .side {
-    flex:0 0 300px; position:sticky; top:16px;
+
+  /* 右侧详情：整块铺满剩余宽度，内部单栏流式（摘要卡 → 站位 → 轨迹图） */
+  .detail {
+    flex:1 1 0; min-width:0;
     background:#fff; border:1px solid var(--line); border-radius:14px;
     box-shadow:0 2px 12px rgba(64,145,108,.07); overflow:hidden;
   }
-  .side-head {
-    padding:12px 16px; background:linear-gradient(135deg,var(--green-800),var(--green-700));
-    color:#fff; display:flex; align-items:center; gap:10px;
+  .detail-head {
+    padding:14px 20px; display:flex; align-items:center; gap:12px;
+    background:linear-gradient(135deg,var(--green-800),var(--green-700)); color:#fff;
   }
-  .side-head .t { font-size:14.5px; font-weight:650; }
-  .side-head .x {
+  .detail-head h2 { margin:0; font-size:16px; font-weight:650; }
+  .detail-head .x {
     margin-left:auto; border:0; background:rgba(255,255,255,.18); color:#fff;
-    width:26px; height:26px; border-radius:8px; cursor:pointer; font-size:15px; line-height:1;
+    width:28px; height:28px; border-radius:8px; cursor:pointer; font-size:17px; line-height:1;
   }
-  .side-head .x:hover { background:rgba(255,255,255,.32); }
-  .side-body { padding:14px 16px 18px; }
-  .side-row {
-    display:flex; justify-content:space-between; gap:12px;
-    padding:8px 0; border-bottom:1px dashed #e8f2ec; font-size:13px;
-  }
-  .side-row:last-child { border-bottom:0; }
-  .side-row .k { color:var(--ink-2); }
-  .side-row .v { font-weight:650; color:var(--green-900); font-variant-numeric:tabular-nums;
-                 text-align:right; }
-  .side-row .v.warn { color:var(--red); }
-  .side-row .v.ok { color:var(--green-700); }
-  .side-mini {
-    margin-top:12px; padding-top:12px; border-top:1px solid var(--line);
-    font-size:12.5px; color:var(--ink-2); line-height:1.75;
-  }
-  .main {
-    flex:1 1 auto; min-width:0;
-    background:#fff; border:1px solid var(--line); border-radius:14px;
-    box-shadow:0 2px 12px rgba(64,145,108,.07); padding:18px 20px 28px;
-  }
-  .main-head {
-    display:flex; align-items:center; gap:10px; padding-bottom:12px;
-    border-bottom:1px solid var(--line); margin-bottom:6px;
-  }
-  .main-head h2 { margin:0; font-size:16.5px; color:var(--green-900); }
-  .placeholder {
-    display:flex; flex-direction:column; align-items:center; justify-content:center;
-    min-height:420px; color:var(--ink-2); gap:8px; text-align:center;
-  }
-  .placeholder .big { font-size:44px; opacity:.35; }
-  .placeholder .hint { font-size:13px; }
+  .detail-head .x:hover { background:rgba(255,255,255,.32); }
+  .detail-body { padding:18px 20px 30px; }
+
   @media (max-width: 1100px) {
     .split { flex-direction:column; }
-    .detail { flex-direction:column; width:100%; }
-    .side { flex:1 1 auto; width:100%; position:static; }
+    #listPane { width:100%; }
+    .detail { width:100%; }
   }
 
-  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; margin-bottom:20px; }
+  /* 摘要指标卡片：多列自适应网格，放在详情最上方 */
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr));
+          gap:10px; margin-bottom:6px; }
   .cell {
     background:var(--green-50); border:1px solid var(--line); border-radius:11px;
     padding:10px 12px;
@@ -489,6 +462,12 @@ PAGE_HTML = r"""<!DOCTYPE html>
              font-variant-numeric:tabular-nums; }
   .cell .v.warn { color:var(--red); }
   .cell .v.ok { color:var(--green-700); }
+  .sub-line {
+    margin:4px 0 0; padding:10px 2px 0; border-top:1px dashed #e8f2ec;
+    font-size:12.5px; color:var(--ink-2);
+  }
+  /* 站位表：两列并排，宽屏下不浪费空间 */
+  .tables { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:14px; }
 
   h3 { font-size:13px; text-transform:uppercase; letter-spacing:.9px;
        color:var(--ink-2); margin:22px 0 10px; font-weight:700; }
@@ -549,23 +528,14 @@ PAGE_HTML = r"""<!DOCTYPE html>
       <div class="pager" id="pager"></div>
     </div>
 
-    <!-- 选中某条记录后出现：右半边再分 左窄栏摘要 + 右宽栏详情 -->
-    <div class="detail" id="detail" style="display:none;">
-      <aside class="side">
-        <div class="side-head">
-          <span class="t" id="sideTitle">射门摘要</span>
-          <button class="x" id="btnClose" title="关闭详情">×</button>
-        </div>
-        <div class="side-body" id="sideBody"></div>
-      </aside>
-
-      <section class="main">
-        <div class="main-head">
-          <h2 id="mainTitle">射门详情</h2>
-        </div>
-        <div id="mainBody"></div>
-      </section>
-    </div>
+    <!-- 选中某条记录后出现：铺满右侧，内部单栏流式（摘要 → 站位 → 轨迹图） -->
+    <section class="detail" id="detail" style="display:none;">
+      <div class="detail-head">
+        <h2 id="mainTitle">射门详情</h2>
+        <button class="x" id="btnClose" title="关闭详情 (Esc)">×</button>
+      </div>
+      <div class="detail-body" id="mainBody"></div>
+    </section>
   </div>
 </div>
 <div class="toast" id="toast"></div>
@@ -685,30 +655,30 @@ function renderPager(data) {
   pager.appendChild(el('span', 'muted', `第 ${data.page} / ${data.pages} 页`));
 }
 
-/* ---------------- 详情：左摘要 + 右详情 ---------------- */
+/* ---------------- 详情：单栏铺满右侧，摘要卡片在最上 ---------------- */
 async function openDetail(id) {
   state.current = id;
-  // 列表收窄，右侧腾出空间给摘 + 详情
+  // 列表收窄到小部分，详情铺满其余全部空间
   $('#listPane').style.flex = '0 0 30%';
-  $('#detail').style.display = 'flex';
-  $('#sideTitle').textContent = `射门 #${id}`;
+  $('#detail').style.display = 'block';
   $('#mainTitle').textContent = `射门 #${id} 详情`;
-  $('#sideBody').innerHTML = '<div class="loading">加载中…</div>';
   $('#mainBody').innerHTML = '<div class="empty loading">加载中…</div>';
+  document.getElementById('detail').scrollIntoView({ block: 'start' });
   try {
     const d = await api(`/api/shot/${id}`);
-    renderSide(d);
-    renderMain(d);
+    renderDetail(d);
   } catch (e) {
     $('#mainBody').innerHTML = `<div class="empty">加载失败：${e.message}</div>`;
   }
 }
 
-/* 左窄栏：核心结论，一眼判断这次射门好不好 */
-function renderSide(d) {
+/* 单栏流式渲染：摘要卡片 → 射门瞬间 → 站位表（并排）→ 轨迹图 */
+function renderDetail(d) {
   const m = d.meta || {}, r = d.result || {}, pre = d.pre || {};
+  const body = $('#mainBody');
   const isGoal = r.crossed_goal_line;
-  const rows = [
+
+  const cells = [
     ['射门编号', `#${m.id}`, ''],
     ['射门球员', fmt(m.kicker), ''],
     ['力度来源', m.kind || '–', ''],
@@ -723,43 +693,39 @@ function renderSide(d) {
     ['是否越线', isGoal ? '✓ 进球' : '未越线', isGoal ? 'ok' : ''],
     ['比分变化', r.score_delta ? JSON.stringify(r.score_delta) : '–', ''],
   ];
-  let html = '';
-  for (const [k, v, cls] of rows) {
-    html += `<div class="side-row"><span class="k">${k}</span>
-             <span class="v ${cls || ''}">${v}</span></div>`;
+
+  let html = '<div class="grid">';
+  for (const [k, v, cls] of cells) {
+    html += `<div class="cell"><div class="k">${k}</div>
+             <div class="v ${cls || ''}">${v}</div></div>`;
   }
+  html += '</div>';
+
   if (pre.ball) {
-    html += `<div class="side-mini">
-      射门瞬间球在 (${fmt(pre.ball.x)}, ${fmt(pre.ball.y)})`;
-    if (pre.pose) html += `，离球 ${fmt(pre.pose.db)} m`;
-    if (pre.game) html += `<br>裁判 ${pre.game.s || '–'} · 剩余 ${fmt(pre.game.left)}s`;
-    html += `</div>`;
+    let sub = `射门瞬间球在 (${fmt(pre.ball.x)}, ${fmt(pre.ball.y)})`;
+    if (pre.pose) sub += `，射门者离球 ${fmt(pre.pose.db)} m`;
+    if (pre.game) sub += `　·　裁判 ${pre.game.s || '–'} · 剩余 ${fmt(pre.game.left)}s`;
+    html += `<div class="sub-line">${sub}</div>`;
   }
-  $('#sideBody').innerHTML = html;
-}
 
-/* 右宽栏：站表 + 轨迹图 */
-function renderMain(d) {
-  const m = d.meta || {}, r = d.result || {}, pre = d.pre || {};
-  const body = $('#mainBody');
-  let html = '';
-
+  html += '<div class="tables">';
   if (Array.isArray(pre.ours) && pre.ours.length) {
-    html += '<h3>我方站位</h3><table class="kv-table">';
+    html += '<div><h3>我方站位</h3><table class="kv-table">';
     for (const o of pre.ours) {
       html += `<tr><td>#${o.id} ${o.a || ''}</td>`
            + `<td>x=${fmt(o.x)}, y=${fmt(o.y)}, 朝向 ${fmt(o.th)}</td></tr>`;
     }
-    html += '</table>';
+    html += '</table></div>';
   }
   if (Array.isArray(pre.opps) && pre.opps.length) {
-    html += '<h3>对方站位</h3><table class="kv-table">';
+    html += '<div><h3>对方站位</h3><table class="kv-table">';
     for (const o of pre.opps) {
       html += `<tr><td>#${o.id}</td>`
            + `<td>x=${fmt(o.x)}, y=${fmt(o.y)}, 朝向 ${fmt(o.th)}</td></tr>`;
     }
-    html += '</table>';
+    html += '</table></div>';
   }
+  html += '</div>';
 
   html += `<h3>轨迹图</h3>
     <div style="margin-bottom:10px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
