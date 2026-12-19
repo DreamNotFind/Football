@@ -218,7 +218,22 @@ class Handler(BaseHTTPRequestHandler):
         qs = parse_qs(parsed.query)
 
         if path in ("/", "/index.html"):
-            self._text(PAGE_HTML, "text/html; charset=utf-8")
+            self._text(PAGE_HTML.replace("__DETAIL_PAGE__", ""),
+                       "text/html; charset=utf-8")
+            return
+
+        if path.startswith("/shot/"):
+            # 详情独立页面：整页铺满，不再用弹层/侧栏
+            try:
+                sid = int(path.rsplit("/", 1)[-1])
+            except ValueError:
+                self._json({"error": "bad id"}, 400)
+                return
+            if self.index.detail(sid) is None:
+                self._text(DETAIL_404, "text/html; charset=utf-8", 404)
+                return
+            self._text(PAGE_HTML.replace("__DETAIL_PAGE__", str(sid)),
+                       "text/html; charset=utf-8")
             return
 
         if path == "/api/info":
@@ -344,6 +359,20 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"error": "not found"}, 404)
 
 
+DETAIL_404 = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>射门不存在</title><style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+background:#f1faf3;color:#22322a;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+.box{text-align:center;background:#fff;border:1px solid #dcece1;border-radius:16px;
+padding:44px 56px;box-shadow:0 4px 20px rgba(64,145,108,.1)}
+h1{margin:0 0 8px;font-size:20px;color:#2d6a4f}p{margin:0 0 20px;color:#5b6f63}
+a{display:inline-block;padding:9px 20px;background:#40916c;color:#fff;border-radius:9px;
+text-decoration:none;font-weight:600}a:hover{background:#2d6a4f}
+</style></head><body><div class="box">
+<h1>射门记录不存在</h1><p>这个编号没有对应的射门数据，可能文件已被重新同步。</p>
+<a href="/">返回列表</a></div></body></html>"""
+
+
 PAGE_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -422,32 +451,24 @@ PAGE_HTML = r"""<!DOCTYPE html>
   .pager .btn { min-width:38px; padding:6px 10px; }
   .pager .cur { background:var(--green-700); color:#fff; border-color:var(--green-700); }
 
-  /* ===== 左右分栏：左边小列表 / 右边详情铺满 ===== */
-  .split { display:flex; gap:16px; align-items:flex-start; }
-  #listPane { transition:flex .18s ease; }
-
-  /* 右侧详情：整块铺满剩余宽度，内部单栏流式（摘要卡 → 站位 → 轨迹图） */
-  .detail {
-    flex:1 1 0; min-width:0;
+  /* ===== 详情独立页面（/shot/<id>）：整页铺满 ===== */
+  .detail-bar {
+    display:flex; align-items:center; gap:14px; margin-bottom:16px;
+    padding:12px 16px; background:#fff; border:1px solid var(--line);
+    border-radius:14px; box-shadow:0 2px 10px rgba(64,145,108,.07);
+  }
+  .detail-bar h2 { margin:0; font-size:16.5px; color:var(--green-900); }
+  .detail-bar .btn { text-decoration:none; }
+  .card {
     background:#fff; border:1px solid var(--line); border-radius:14px;
-    box-shadow:0 2px 12px rgba(64,145,108,.07); overflow:hidden;
+    box-shadow:0 2px 12px rgba(64,145,108,.07);
+    padding:20px 22px 28px;
   }
-  .detail-head {
-    padding:14px 20px; display:flex; align-items:center; gap:12px;
-    background:linear-gradient(135deg,var(--green-800),var(--green-700)); color:#fff;
-  }
-  .detail-head h2 { margin:0; font-size:16px; font-weight:650; }
-  .detail-head .x {
-    margin-left:auto; border:0; background:rgba(255,255,255,.18); color:#fff;
-    width:28px; height:28px; border-radius:8px; cursor:pointer; font-size:17px; line-height:1;
-  }
-  .detail-head .x:hover { background:rgba(255,255,255,.32); }
-  .detail-body { padding:18px 20px 30px; }
-
-  @media (max-width: 1100px) {
-    .split { flex-direction:column; }
-    #listPane { width:100%; }
-    .detail { width:100%; }
+  /* 列表行可点击的提示 */
+  tbody tr td:first-child { position:relative; }
+  tbody tr:hover td:first-child::after {
+    content:"›"; position:absolute; left:2px; top:50%; transform:translateY(-50%);
+    color:var(--green-600); font-size:16px; font-weight:700;
   }
 
   /* 摘要指标卡片：多列自适应网格，放在详情最上方 */
@@ -507,35 +528,32 @@ PAGE_HTML = r"""<!DOCTYPE html>
 </header>
 
 <div class="wrap">
-  <div class="toolbar">
-    <div class="seg" id="segOnly">
-      <button data-only="all" class="on">全部射门</button>
-      <button data-only="goal">只看进球</button>
+  <!-- 列表页（只有详情页占位符为空时才显示） -->
+  <div id="listView">
+    <div class="toolbar">
+      <div class="seg" id="segOnly">
+        <button data-only="all" class="on">全部射门</button>
+        <button data-only="goal">只看进球</button>
+      </div>
+      <div class="spacer"></div>
+      <span class="muted">每页</span>
+      <select class="btn" id="selSize" style="padding:6px 10px;">
+        <option value="10" selected>10 条</option>
+        <option value="20">20 条</option>
+        <option value="50">50 条</option>
+      </select>
     </div>
-    <div class="spacer"></div>
-    <span class="muted">每页</span>
-    <select class="btn" id="selSize" style="padding:6px 10px;">
-      <option value="10" selected>10 条</option>
-      <option value="20">20 条</option>
-      <option value="50">50 条</option>
-    </select>
-    <span class="muted" id="dataPath"></span>
+    <div id="listArea"></div>
+    <div class="pager" id="pager"></div>
   </div>
 
-  <div class="split" id="split">
-    <div id="listPane" style="flex:1 1 auto; min-width:0;">
-      <div id="listArea"></div>
-      <div class="pager" id="pager"></div>
+  <!-- 详情页（独立页面 /shot/<id>）：整页铺满 -->
+  <div id="detailView" style="display:none;">
+    <div class="detail-bar">
+      <a class="btn" href="/">← 返回列表</a>
+      <h2 id="detailTitle">射门详情</h2>
     </div>
-
-    <!-- 选中某条记录后出现：铺满右侧，内部单栏流式（摘要 → 站位 → 轨迹图） -->
-    <section class="detail" id="detail" style="display:none;">
-      <div class="detail-head">
-        <h2 id="mainTitle">射门详情</h2>
-        <button class="x" id="btnClose" title="关闭详情 (Esc)">×</button>
-      </div>
-      <div class="detail-body" id="mainBody"></div>
-    </section>
+    <div id="mainBody"></div>
   </div>
 </div>
 <div class="toast" id="toast"></div>
@@ -574,8 +592,6 @@ async function loadInfo() {
     const info = await api('/api/info');
     $('#infoTotal').textContent = `共 ${info.total} 次射门`;
     $('#infoGoals').textContent = `进球 ${info.goals} 次`;
-    $('#dataPath').textContent = info.path.split(/[\\/]/).pop();
-    $('#dataPath').title = info.path;
   } catch (e) { /* ignore */ }
 }
 
@@ -620,7 +636,8 @@ function renderList(data) {
       <td class="num">${fmt(it.closest)} m</td>
       <td class="${it.is_goal ? 'goal-yes' : 'goal-no'}">${it.is_goal ? '✓ 进球' : '—'}</td>
       <td class="num">${it.score_delta ? JSON.stringify(it.score_delta) : '–'}</td>`;
-    tr.addEventListener('click', () => openDetail(it.id));
+    // 点击整行直接跳到独立详情页（新页面，不是弹层）
+    tr.addEventListener('click', () => { location.href = `/shot/${it.id}`; });
     tb.appendChild(tr);
   }
   table.appendChild(tb);
@@ -655,27 +672,24 @@ function renderPager(data) {
   pager.appendChild(el('span', 'muted', `第 ${data.page} / ${data.pages} 页`));
 }
 
-/* ---------------- 详情：单栏铺满右侧，摘要卡片在最上 ---------------- */
-async function openDetail(id) {
-  state.current = id;
-  // 列表收窄到小部分，详情铺满其余全部空间
-  $('#listPane').style.flex = '0 0 30%';
-  $('#detail').style.display = 'block';
-  $('#mainTitle').textContent = `射门 #${id} 详情`;
+/* ---------------- 详情页（独立页面）：整页铺满 ---------------- */
+async function loadDetailPage(id) {
+  document.title = `射门 #${id} · 射门记录`;
+  $('#detailTitle').textContent = `射门 #${id} 详情`;
   $('#mainBody').innerHTML = '<div class="empty loading">加载中…</div>';
-  document.getElementById('detail').scrollIntoView({ block: 'start' });
   try {
     const d = await api(`/api/shot/${id}`);
-    renderDetail(d);
+    // 详情页用外层卡片包住，视觉上更聚合
+    $('#mainBody').innerHTML = '<div class="card" id="detailCard"></div>';
+    renderDetailInto(d, document.getElementById('detailCard'));
   } catch (e) {
     $('#mainBody').innerHTML = `<div class="empty">加载失败：${e.message}</div>`;
   }
 }
 
 /* 单栏流式渲染：摘要卡片 → 射门瞬间 → 站位表（并排）→ 轨迹图 */
-function renderDetail(d) {
+function renderDetailInto(d, body) {
   const m = d.meta || {}, r = d.result || {}, pre = d.pre || {};
-  const body = $('#mainBody');
   const isGoal = r.crossed_goal_line;
 
   const cells = [
@@ -797,40 +811,47 @@ async function savePlot(id) {
   }
 }
 
-function closeDetail() {
-  $('#listPane').style.flex = '1 1 auto';
-  $('#detail').style.display = 'none';
-  state.current = null;
-}
+/* ---------------- 启动：按 URL 决定渲染列表页还是详情页 ---------------- */
+// 后端会把 __DETAIL_PAGE__ 替换成射门编号（列表页为空字符串）
+const DETAIL_ID = "__DETAIL_PAGE__";
 
-/* ---------------- 事件绑定 ---------------- */
-$('#btnClose').addEventListener('click', closeDetail);
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDetail(); });
-
-$('#segOnly').addEventListener('click', (e) => {
-  const b = e.target.closest('button'); if (!b) return;
-  for (const x of $('#segOnly').children) x.classList.remove('on');
-  b.classList.add('on');
-  state.only = b.dataset.only;
-  loadPage(1);
-});
-
-$('#selSize').addEventListener('change', (e) => {
-  state.size = parseInt(e.target.value, 10);
-  loadPage(1);
-});
-
-$('#btnReload').addEventListener('click', async () => {
-  try {
-    const r = await api('/api/reload', { method: 'POST' });
-    toast(`已重新加载，共 ${r.total} 次射门`);
-    await loadInfo();
-    loadPage(1);
-  } catch (e) { toast('重新加载失败：' + e.message); }
-});
-
-/* 启动 */
 (async () => {
+  if (DETAIL_ID !== "") {
+    // 详情页：独立页面，整页铺满
+    $('#listView').style.display = 'none';
+    $('#detailView').style.display = 'block';
+    $('#btnReload').style.display = 'none';
+    await loadInfo();
+    await loadDetailPage(parseInt(DETAIL_ID, 10));
+    return;
+  }
+
+  // 列表页
+  $('#detailView').style.display = 'none';
+  $('#btnReload').addEventListener('click', async () => {
+    try {
+      const r = await api('/api/reload', { method: 'POST' });
+      toast(`已重新加载，共 ${r.total} 次射门`);
+      await loadInfo();
+      loadPage(1);
+    } catch (e) { toast('重新加载失败：' + e.message); }
+  });
+  $('#segOnly').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    for (const x of $('#segOnly').children) x.classList.remove('on');
+    b.classList.add('on');
+    state.only = b.dataset.only;
+    loadPage(1);
+  });
+  $('#selSize').addEventListener('change', (e) => {
+    state.size = parseInt(e.target.value, 10);
+    loadPage(1);
+  });
+  // 详情页浏览器后退回来时恢复列表
+  window.addEventListener('pageshow', (ev) => {
+    if (ev.persisted) location.reload();
+  });
+
   await loadInfo();
   await loadPage(1);
 })();
