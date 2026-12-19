@@ -59,8 +59,35 @@ docker cp flotk-k1:/run/football_team_runner/team_1/data/var/log/booster_agent/s
 ```bash
 python tools/analyze_shots.py list   shots.jsonl      # 每次射门摘要表
 python tools/analyze_shots.py detail 2 shots.jsonl    # 指定编号的完整数据 + 首帧预览
-python tools/analyze_shots.py csv    2 shots.jsonl    # 导出逐帧 CSV（38 列，可直接用 Excel 画轨迹）
+python tools/analyze_shots.py csv    2 shots.jsonl    # 导出逐帧 CSV（38 列，可用 Excel 画）
+python tools/analyze_shots.py plot   2 shots.jsonl    # 直接生成球场俯视轨迹图 SVG
 ```
+
+`plot` 生成 `shot_2_trajectory.svg`，浏览器双击就能看：绿底球场、球轨迹用颜色表示速度
+（青=慢、红=快）、我方机器人红色实心（带朝向白线）、对方蓝色空心、对方球门黄线，
+顶部标注这次射门的时长/帧数/最高球速/是否越线。**这是看射门最直观的方式。**
+
+### 用 Excel 画轨迹（`csv` 的用法）
+
+`csv` 导出的是「一行 = 一帧」的表格，每行是那个瞬间的完整快照：
+
+| 列 | 含义 |
+|---|---|
+| `t`, `dt` | 时刻、距上一帧的间隔（约 0.033 s） |
+| `ball_x`, `ball_y` | 球在球场上的坐标（米，中心为原点） |
+| `ball_vx`, `ball_vy`, `ball_spd` | 球的速度分量与速率（m/s） |
+| `r1_x`, `r1_y` | 1 号机器人的坐标 |
+| `r1_th` | 朝向（弧度，0 = 指向对方球门） |
+| `r1_vx`, `r1_vy`, `r1_spd`, `r1_w` | 速度分量、速率、角速度 |
+| `r1_db` | 离球距离 |
+| `r1_k`, `r1_a` | 是否在踢球、当前动作标签 |
+| `r2_*`, `r3_*` | 同上，2、3 号机器人 |
+
+画球轨迹：选中 `ball_x` 和 `ball_y` 两列 → 插入 → 散点图（带平滑线）→ 横轴 `ball_x`、纵轴 `ball_y`。
+要加机器人：图表右键「选择数据」→ 添加 → X 选 `r1_x`、Y 选 `r1_y`，名字填「1号」，重复加 r2/r3。
+
+两个要注意的地方：Excel 纵轴方向与球场相反，双击纵轴勾选「逆序刻度值」；散点图不会自动
+保持 1:1 比例，把图表区拉成 14:9 才不会把轨迹压扁。嫌麻烦就直接用 `plot`。
 
 `list` 输出示例：
 
