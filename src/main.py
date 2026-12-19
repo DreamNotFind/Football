@@ -329,12 +329,14 @@ def _act_our_kickoff(context: Context, players: list[Player], store) -> None:
 
     ball = context.ball
     if receiver is not None and ball is not None and receiver.pose is not None:
-        # 朝边路队友当前站位方向传球，并用单独的较小力度，避免把球传出边线。
-        attacker.action = "kickoff:pass"
-        attacker.kick(
-            angle_to(ball.x, ball.y, receiver.pose.x, receiver.pose.y),
-            KICK_POWER_OUR_KICKOFF_PASS,
+        # 朝边路队友所在的一侧斜向对方半场开球：偏离中场线
+        # KICKOFF_PASS_OFF_MIDLINE_DEG 度（90° 为中线横向，0° 为朝对方球门）。
+        side = 1.0 if receiver.pose.y >= ball.y else -1.0
+        direction = side * (
+            math.pi / 2.0 - math.radians(KICKOFF_PASS_OFF_MIDLINE_DEG)
         )
+        attacker.action = "kickoff:pass"
+        attacker.kick(direction, KICK_POWER_OUR_KICKOFF_PASS)
     else:
         # 没有边路接应队友时退回原行为。
         attacker.action = "kickoff"
