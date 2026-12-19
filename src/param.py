@@ -29,7 +29,7 @@ KICK_POWER_MAX = 10.0
 KICK_POWER_DEFAULT = 7.0
 # 本方半场解围力度。普通射门已改为按位置梯度取值（SHOT_POWER_*），
 # 该值当前未被调用，保留给解围类动作使用。参见 Player._in_backfield()。
-KICK_POWER_BACKFIELD = 10.0
+KICK_POWER_BACKFIELD = 7.0
 # 我方开球时开球机器人的踢球力度。使用点：main._act_our_kickoff()。
 # 不要把开球力度调得过小，否则球滚不出 0.5 m，我方进球会被判无效。
 KICK_POWER_OUR_KICKOFF = 5.0
@@ -39,7 +39,7 @@ KICK_POWER_OUR_KICKOFF = 5.0
 #   -edge <= ball.x <= edge（含两端禁区前沿、整个中场带） -> SHOT_POWER_MIDFIELD
 #   球落在己方或对方禁区、球门区一侧                     -> SHOT_POWER_OTHER
 # 使用点：Player._shot_kick_power()，仅用于普通对攻射门。
-SHOT_POWER_MIDFIELD = 10.0       # 中场区间内的普通射门力度（= KICK_POWER_MAX 上限）
+SHOT_POWER_MIDFIELD = 7.0       # 中场区间内的普通射门力度（= KICK_POWER_MAX 上限）
 SHOT_POWER_OTHER = 5.0           # 禁区/球门区一侧的普通射门力度
 
 # ---- 各类定位球力度：每种定位球单独控制，互不影响 ----
@@ -47,8 +47,8 @@ SHOT_POWER_OTHER = 5.0           # 禁区/球门区一侧的普通射门力度
 # 罚这些定位球时才生效，对方定位球不会用到这些值。
 SET_PLAY_POWER_THROW_IN = 6.0            # 界外球（边线开球，距离短，避免直接踢出底线）
 SET_PLAY_POWER_CORNER_KICK = 5.0        # 角球（要把球送到门前）
-SET_PLAY_POWER_GOAL_KICK = 10.0          # 球门球（要解围到前场）
-SET_PLAY_POWER_DIRECT_FREE_KICK = 10.0   # 直接任意球（可以直接射门）
+SET_PLAY_POWER_GOAL_KICK = 7.0          # 球门球（要解围到前场）
+SET_PLAY_POWER_DIRECT_FREE_KICK = 7.0   # 直接任意球（可以直接射门）
 SET_PLAY_POWER_INDIRECT_FREE_KICK = 8.0  # 间接任意球（需队友先触球，先做传球/推进）
 SET_PLAY_POWER_PENALTY_KICK = 7.0        # 点球（距离短，力度过大会顶高/顶飞）
 
