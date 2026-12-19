@@ -304,13 +304,38 @@ def build_trajectory_svg(rec: dict, theme: str = "light") -> str:
         f'stroke="{c["opp_goal"]}" stroke-width="6" stroke-linecap="round"/>',
     ]
 
-    # 球轨迹：逐段按速度着色
+    # ---- 定位「出脚那一帧」 ----
+    # 站位必须与轨迹起点同一时刻，否则看起来"人球对不上"。
+    # 优先取踢球状态(k)的上升沿；没有就取最接近 meta.start_t 的帧；再不行取首帧。
+    kick_idx = None
+    for i, fr in enumerate(frames):
+        if any(o.get("k") for o in fr.get("ours", [])):
+            kick_idx = i
+            break
+    if kick_idx is None and meta.get("start_t") is not None:
+        cand = [(i, abs((fr.get("t") or 0) - meta["start_t"]))
+                for i, fr in enumerate(frames) if fr.get("t") is not None]
+        if cand:
+            kick_idx = min(cand, key=lambda x: x[1])[0]
+    if kick_idx is None:
+        kick_idx = 0
+    kick_frame = frames[kick_idx] if frames else {}
+
+    # ---- 球轨迹：出脚前（助跑/来球）浅灰细线，出脚后按速度着色 ----
     speeds = [f["ball"]["spd"] for f in frames
               if f.get("ball") and f["ball"].get("spd") is not None]
     vmax = max(speeds) if speeds else 1.0
-    for a, b in zip(frames, frames[1:]):
+    for i, (a, b) in enumerate(zip(frames, frames[1:])):
         ba, bb = a.get("ball"), b.get("ball")
         if not ba or not bb or ba.get("x") is None or bb.get("x") is None:
+            continue
+        if i < kick_idx:
+            # 出脚前：浅灰虚线，表示这是预录的来球/助跑段
+            parts.append(
+                f'<line x1="{sx(ba["x"]):.1f}" y1="{sy(ba["y"]):.1f}" '
+                f'x2="{sx(bb["x"]):.1f}" y2="{sy(bb["y"]):.1f}" '
+                f'stroke="#b9c9c0" stroke-width="1.8" stroke-dasharray="4 3" '
+                f'stroke-linecap="round"/>')
             continue
         spd = bb.get("spd") or 0.0
         ratio = min(1.0, spd / vmax) if vmax > 0 else 0.0
@@ -319,40 +344,60 @@ def build_trajectory_svg(rec: dict, theme: str = "light") -> str:
         parts.append(
             f'<line x1="{sx(ba["x"]):.1f}" y1="{sy(ba["y"]):.1f}" '
             f'x2="{sx(bb["x"]):.1f}" y2="{sy(bb["y"]):.1f}" '
-            f'stroke="rgb({r},{g},60)" stroke-width="3" stroke-linecap="round"/>'
+            f'stroke="rgb({r},{g},60)" stroke-width="3.2" stroke-linecap="round"/>'
         )
 
-    # 起点 / 终点
-    pts = [f["ball"] for f in frames if f.get("ball") and f["ball"].get("x") is not None]
+    # ---- 起点（来球位置）/ 出脚点 / 终点 ----
+    pts = [(i, f["ball"]) for i, f in enumerate(frames)
+           if f.get("ball") and f["ball"].get("x") is not None]
     if pts:
-        p0, p1 = pts[0], pts[-1]
+        _i0, p0 = pts[0]
+        _i1, p1 = pts[-1]
         parts.append(f'<circle cx="{sx(p0["x"]):.1f}" cy="{sy(p0["y"]):.1f}" '
-                     f'r="6" fill="none" stroke="{c["start"]}" stroke-width="2"/>')
+                     f'r="5" fill="none" stroke="#b9c9c0" stroke-width="2"/>')
+        kb = kick_frame.get("ball")
+        if kb and kb.get("x") is not None:
+            parts.append(
+                f'<circle cx="{sx(kb["x"]):.1f}" cy="{sy(kb["y"]):.1f}" '
+                f'r="7" fill="#ffffff" stroke="{c["start"]}" stroke-width="2.5"/>')
+            parts.append(
+                f'<text x="{sx(kb["x"]):.1f}" y="{sy(kb["y"]) - 12:.1f}" '
+                f'fill="{c["start"]}" font-size="11.5" font-weight="600" '
+                f'text-anchor="middle">出脚</text>')
         parts.append(f'<circle cx="{sx(p1["x"]):.1f}" cy="{sy(p1["y"]):.1f}" '
                      f'r="6" fill="{c["end"]}"/>')
 
-    # 射门瞬间的机器人位置（我方实心带朝向，对方空心）
-    pre = rec.get("pre") or {}
-    for o in pre.get("ours", []):
-        if o.get("x") is None:
-            continue
-        parts.append(f'<circle cx="{sx(o["x"]):.1f}" cy="{sy(o["y"]):.1f}" '
-                     f'r="9" fill="{c["our_robot"]}" fill-opacity="0.85"/>')
-        th = o.get("th") or 0.0
-        parts.append(
-            f'<line x1="{sx(o["x"]):.1f}" y1="{sy(o["y"]):.1f}" '
-            f'x2="{sx(o["x"] + 0.55 * math.cos(th)):.1f}" '
-            f'y2="{sy(o["y"] + 0.55 * math.sin(th)):.1f}" '
-            f'stroke="#ffffff" stroke-width="2"/>')
-        parts.append(f'<text x="{sx(o["x"]):.1f}" y="{sy(o["y"]) - 14:.1f}" '
-                     f'fill="{c["our_robot"]}" font-size="13" font-weight="600" '
-                     f'text-anchor="middle">{o["id"]}</text>')
-    for o in pre.get("opps", []):
-        if o.get("x") is None:
-            continue
-        parts.append(f'<circle cx="{sx(o["x"]):.1f}" cy="{sy(o["y"]):.1f}" '
-                     f'r="9" fill="none" stroke="{c["opp_robot"]}" '
-                     f'stroke-width="2" stroke-opacity="0.85"/>')
+    # ---- 机器人：画「出脚那一刻」的位置（与出脚点同帧，保证对齐） ----
+    def _robots(frame_ours, frame_opps):
+        for o in frame_ours:
+            if o.get("x") is None:
+                continue
+            parts.append(f'<circle cx="{sx(o["x"]):.1f}" cy="{sy(o["y"]):.1f}" '
+                         f'r="9" fill="{c["our_robot"]}" fill-opacity="0.85"/>')
+            th = o.get("th") or 0.0
+            parts.append(
+                f'<line x1="{sx(o["x"]):.1f}" y1="{sy(o["y"]):.1f}" '
+                f'x2="{sx(o["x"] + 0.55 * math.cos(th)):.1f}" '
+                f'y2="{sy(o["y"] + 0.55 * math.sin(th)):.1f}" '
+                f'stroke="#ffffff" stroke-width="2"/>')
+            parts.append(f'<text x="{sx(o["x"]):.1f}" y="{sy(o["y"]) - 14:.1f}" '
+                         f'fill="{c["our_robot"]}" font-size="13" font-weight="600" '
+                         f'text-anchor="middle">{o["id"]}</text>')
+        for o in frame_opps:
+            if o.get("x") is None:
+                continue
+            parts.append(f'<circle cx="{sx(o["x"]):.1f}" cy="{sy(o["y"]):.1f}" '
+                         f'r="9" fill="none" stroke="{c["opp_robot"]}" '
+                         f'stroke-width="2" stroke-opacity="0.85"/>')
+
+    our_now = [o for o in kick_frame.get("ours", []) if o.get("x") is not None]
+    opp_now = [o for o in kick_frame.get("opps", []) if o.get("x") is not None]
+    if our_now or opp_now:
+        _robots(our_now, opp_now)
+    else:
+        # 兜底：帧里没位置信息时退回 pre 快照
+        pre = rec.get("pre") or {}
+        _robots(pre.get("ours", []), pre.get("opps", []))
 
     # 标题 / 摘要 / 图例
     goal_txt = "进球" if res.get("crossed_goal_line") else "未越线"
