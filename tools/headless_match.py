@@ -410,10 +410,14 @@ def main(argv: list[str]) -> int:
                         help="比赛结束后不结束 runner、不清理进程")
     args = parser.parse_args(argv[1:])
 
-    if hasattr(sys.stdout, "reconfigure"):
+    # Windows 控制台默认 GBK，中文会乱码；尽量切到 UTF-8。
+    # 用 getattr 取方法而不是 hasattr 判断：类型检查器不会因 hasattr 收窄类型，
+    # 会误报 "TextIO 没有 reconfigure"；取不到（如重定向到管道）就跳过。
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if callable(reconfigure):
         try:
-            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
             pass
 
     if shutil.which("docker") is None:
