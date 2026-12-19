@@ -30,6 +30,9 @@ DEFAULT_DIRS = [
     os.path.join(tempfile.gettempdir(), "soccer_shots"),
 ]
 
+#: 轨迹图统一输出目录（已在 .gitignore 中排除）
+PLOT_DIR = os.path.join(_PROJECT_DIR, "shot_plots")
+
 
 def find_file(explicit: str | None) -> str:
     """定位 shots.jsonl。显式给了路径就校验，否则按默认目录依次查找。
@@ -114,7 +117,8 @@ def cmd_csv(path: str, shot_id: int) -> None:
     for rid in robot_ids:
         for key in ("x", "y", "th", "vx", "vy", "spd", "w", "db", "k", "a"):
             cols.append(f"r{rid}_{key}")
-    out = f"shot_{shot_id}.csv"
+    os.makedirs(PLOT_DIR, exist_ok=True)
+    out = os.path.join(PLOT_DIR, f"shot_{shot_id}.csv")
     with open(out, "w", newline="", encoding="utf-8-sig") as fh:
         writer = csv.writer(fh)
         writer.writerow(cols)
@@ -237,7 +241,8 @@ def cmd_plot(path: str, shot_id: int) -> None:
                  f'红实心=我方  蓝空心=对方  黄线=对方球门</text>')
     parts.append("</svg>")
 
-    out = f"shot_{shot_id}_trajectory.svg"
+    os.makedirs(PLOT_DIR, exist_ok=True)
+    out = os.path.join(PLOT_DIR, f"shot_{shot_id}_trajectory.svg")
     with open(out, "w", encoding="utf-8") as fh:
         fh.write("\n".join(parts))
     print(f"已生成 {out}（{len(frames)} 帧；浏览器双击即可查看）")

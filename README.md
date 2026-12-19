@@ -70,9 +70,12 @@ python tools/analyze_shots.py list D:\备份\shots.jsonl
 python tools/analyze_shots.py plot 2 D:\备份
 ```
 
-`plot` 生成 `shot_2_trajectory.svg`，浏览器双击就能看：绿底球场、球轨迹用颜色表示速度
-（青=慢、红=快）、我方机器人红色实心（带朝向白线）、对方蓝色空心、对方球门黄线，
-顶部标注这次射门的时长/帧数/最高球速/是否越线。**这是看射门最直观的方式。**
+`plot` 和 `csv` 的输出统一放在项目下的 **`shot_plots/`** 目录（已加入 `.gitignore`，不会入库）：
+- `shot_plots/shot_2_trajectory.svg` — 球场俯视轨迹图，浏览器双击就能看：绿底球场、
+  球轨迹用颜色表示速度（青=慢、红=快）、我方机器人红色实心（带朝向白线）、
+  对方蓝色空心、对方球门黄线，顶部标注时长/帧数/最高球速/是否越线。
+  **这是看射门最直观的方式。**
+- `shot_plots/shot_2.csv` — 逐帧数据表，用 Excel 或脚本做进一步分析。
 
 ### 用 Excel 画轨迹（`csv` 的用法）
 
