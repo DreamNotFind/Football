@@ -209,13 +209,23 @@ def check_env(container: str, teams: tuple[str, ...], port: int) -> tuple[bool, 
 # ----------------------------------------------------------------------
 
 def stop_runner(container: str) -> None:
-    """结束旧的 runner 及其沙箱/agent 进程。"""
+    """只结束 3v3 runner 及其沙箱/agent 子进程。
+
+    ⚠️ 绝不能 `pkill -9 -f football3v3`：容器里跑着**同名**的仿真主进程，
+    这条命令会把容器本身杀掉（Studio 报 "Simulator process terminated by
+    SIGKILL (exit code 137)"）。只按 cgroup 与精确的 `run.py ... --teams`
+    命令行来清理。
+    """
     log("[停止] 清理旧 runner 与残留 agent 进程...")
     exec_sh(container, (
-        "echo 1 > /sys/fs/cgroup/3v3_runner/team_1/cgroup.kill 2>/dev/null; "
-        "echo 1 > /sys/fs/cgroup/3v3_runner/team_2/cgroup.kill 2>/dev/null; "
-        "sleep 1; pkill -9 -f football3v3 2>/dev/null; "
-        "pkill -9 -f 'run.py.*teams' 2>/dev/null; sleep 1; true"
+        "for c in /sys/fs/cgroup/3v3_runner/team_1 /sys/fs/cgroup/3v3_runner/team_2; do "
+        "[ -d \"$c\" ] && echo 1 > \"$c/cgroup.kill\" 2>/dev/null; done; "
+        "sleep 1; "
+        "pid=$(cat /tmp/booster_agent_deploy/football3v3_runner/run.pid 2>/dev/null); "
+        "[ -n \"$pid\" ] && kill -9 \"$pid\" 2>/dev/null; "
+        "ps -eo pid,args | grep -E 'python3? .*run[.]py .*--teams' | grep -v grep | "
+        "awk '{print $1}' | xargs -r kill -9 2>/dev/null; "
+        "sleep 1; true"
     ), timeout=20)
     # 清掉跑出 cgroup 的 ros2 launch / pyagent，保留系统守护进程与默认 demo agent
     exec_sh(container, (

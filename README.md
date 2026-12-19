@@ -200,7 +200,8 @@ python tools/headless_match.py --keep-runner
 |---|---|
 | 38383 只在容器内监听 | 所有 HTTP 调用都走 `docker exec <容器> curl` |
 | runner 路径随版本变化 | 同时探测 `/usr/local/booster_agent/...` 和 `/tmp/booster_agent_deploy/...` |
-| 旧 `ros2 launch` 父进程残留导致新 agent 起不来 | 先 `cgroup.kill`，再 `pkill football3v3`/`run.py`，最后清 `ros2 launch`/`pyagent`（保留系统守护进程与默认 demo agent） |
+| 旧 `ros2 launch` 父进程残留导致新 agent 起不来 | 只按 `cgroup.kill` + `run.pid` + 精确的 `python3 run.py ... --teams` 命令行清理，最后清 `ros2 launch`/`pyagent`（保留系统守护进程与默认 demo agent） |
+| **绝不能 `pkill -f football3v3`** | 容器里跑着**同名**的仿真主进程，`-f` 会匹配到它并 SIGKILL，Studio 立刻报 `Simulator process terminated by SIGKILL (exit code 137)`、虚拟机器人直接死掉。这个坑已经踩过并修掉 |
 | 手动 `docker start` 会被停 | 脚本检测到容器未运行就提示去 Studio 启动，不硬试 |
 | 容器重建后栈丢失 | `--check` 会明确报「找不到 run.py，请点一次运行按钮」 |
 
