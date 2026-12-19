@@ -124,7 +124,7 @@ SHOT_RECORD_DIR = ""
 # 射门前预录帧数（30 Hz 下 45 帧约 1.5 s），用于还原射门前的助跑与站位。
 SHOT_RECORD_PREROLL_FRAMES = 45
 # 射门动作结束后继续记录的帧数，用于观察球飞出后的轨迹。
-SHOT_RECORD_POSTROLL_FRAMES = 30
+SHOT_RECORD_POSTROLL_FRAMES = 60
 # 单次射门最多记录帧数（30 Hz 下 900 帧 = 30 s），防止异常情况无限增长。
 SHOT_RECORD_MAX_FRAMES = 900
 # 单个数据文件大小上限 (MB)，超过后自动滚动到 shots_0002.jsonl。
