@@ -203,7 +203,7 @@ python tools/shot_viewer.py --sync
 
 - **分页列表**：每页 10 条，只读当前页需要的行（2000 条也不卡）
 - **只看进球**：一键筛选得分射门
-- **点行看详情**：跳到独立页面 `/shot/17`，可收藏/分享
+- **点行看详情**：跳到独立页面 `/shot/1`，可收藏/分享
 - **生成轨迹图**：即时预览，需要时再点「保存」或「下载」
 
 详情页内容：摘要指标卡片（异常值标红）→ 射门瞬间球与球员位置 → 双方站位表 → 轨迹图。
@@ -229,16 +229,16 @@ python tools/analyze_shots.py sync
 python tools/analyze_shots.py list
 
 # 看某一次的完整数据
-python tools/analyze_shots.py detail 17
+python tools/analyze_shots.py detail 1
 
 # 导出逐帧 CSV（可用 Excel 画图）
-python tools/analyze_shots.py csv 17
+python tools/analyze_shots.py csv 1
 
 # 生成单张轨迹图 SVG
-python tools/analyze_shots.py plot 17
+python tools/analyze_shots.py plot 1
 
-# 只给 1~20 号里进球的射门批量出图
-python tools/analyze_shots.py plot-goals 1 20
+# 只给 1~10 号里进球的射门批量出图
+python tools/analyze_shots.py plot-goals 1 10
 ```
 
 `list` 输出示例：
