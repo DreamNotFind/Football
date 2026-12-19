@@ -135,6 +135,75 @@ python tools/test_shot_recorder.py
 模拟 3 台机器人跑 120 帧、包含两次射门，检查文件生成、字段完整性、速度差分、
 预录帧、射门编号连续性等。全部通过会打印 `全部检查通过 [OK]`。
 
+# 无头运行（不开仿真窗口）
+
+`tools/headless_match.py` 可以在**不打开任何可视化窗口**的情况下跑完整一场 3v3 比赛，
+适合批量跑数据、长时间调参、服务器上跑。
+
+## 它为什么是"无头"
+
+Booster 的 `football3v3_runner/run.py` 本身只跑**物理仿真 + 两个 agent 沙箱**，
+不含任何 viewer。你平时看到的画面是 Booster Studio 额外打开的 Webots 前端。
+所以无头 = 只启动 `run.py`，用容器内的 game-control HTTP 接口（默认 38383）
+开赛、读比分，完全不碰可视化层。
+
+## 前置条件（必须先做）
+
+1. **在 Booster Studio 里启动仿真容器**。容器内置租约检查（日志会打印
+   `Studio owner lease expired; stopping simulator container`），
+   手动 `docker start` 起来的容器会被它自己停掉，所以这一步无法绕过。
+2. 在 Studio 里点过一次**「运行」**按钮，让容器里存在 3v3 运行栈
+   （`run.py`、38383 接口、`agents/extract` 目录）。容器重建后要重新点。
+3. 我方 agent 已部署到容器（Studio 运行一次即可，或用 Match Runner 上传）。
+
+## 用法
+
+```bash
+# 只检查环境（容器在不在、run.py 有没有、agent 齐不齐）
+python tools/headless_match.py --check
+
+# 我方 vs 默认 AI，最长 5 分钟
+python tools/headless_match.py
+
+# 指定双方、容器、时长
+python tools/headless_match.py --teams com.example.test1 com.booster.default3v3ai \
+    --container flotk-k1 --max-seconds 300
+
+# 跑完保留 runner（默认会 POST /match/end 并清理进程）
+python tools/headless_match.py --keep-runner
+```
+
+运行时的输出示例：
+
+```
+[环境] 容器     : flotk-k1
+[环境] runner   : /tmp/booster_agent_deploy/football3v3_runner/run.py
+[环境] 双方 agent: com.example.test1 (team1) vs com.booster.default3v3ai (team2)
+[停止] 清理旧 runner 与残留 agent 进程...
+[启动] python3 run.py --publish-logs --teams com.example.test1 com.booster.default3v3ai
+[等待] runner 就绪（最多 90s）...
+[就绪] ready=True checks={'team1': True, 'team2': True}
+[开赛] POST /match/start
+[   0s] 比分 0:0  状态 playing  比赛时长 0s
+[  31s] 比分 1:0  状态 playing  比赛时长 31s
+...
+比赛结束  最终比分（我方:对方）= 1:0  （仿真判定结束）
+事件日志已导出: shot_plots/headless_events_20261219-174500.jsonl
+```
+
+比赛结束后会自动把容器内最近的事件流导出到 `shot_plots/`，
+射门数据仍由策略自己写入 agent 日志目录（见上一节），两者可对照分析。
+
+## 实现要点（踩过的坑）
+
+| 问题 | 处理 |
+|---|---|
+| 38383 只在容器内监听 | 所有 HTTP 调用都走 `docker exec <容器> curl` |
+| runner 路径随版本变化 | 同时探测 `/usr/local/booster_agent/...` 和 `/tmp/booster_agent_deploy/...` |
+| 旧 `ros2 launch` 父进程残留导致新 agent 起不来 | 先 `cgroup.kill`，再 `pkill football3v3`/`run.py`，最后清 `ros2 launch`/`pyagent`（保留系统守护进程与默认 demo agent） |
+| 手动 `docker start` 会被停 | 脚本检测到容器未运行就提示去 Studio 启动，不硬试 |
+| 容器重建后栈丢失 | `--check` 会明确报「找不到 run.py，请点一次运行按钮」 |
+
 # References
 [BoosterOS Developer API Document](https://booster.feishu.cn/wiki/Fjj9wJS4OivUSaksW2HctpVonTh)
 [Booster Agent Developer Guide](https://itq6ucn0mk.feishu.cn/wiki/J0FywI2CdinfU0kKLKycNiqfnwc?from=from_copylink)
