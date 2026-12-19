@@ -6,9 +6,15 @@
     python tools/analyze_shots.py detail <编号> [路径]    # 单次射门全部指令
     python tools/analyze_shots.py csv    <编号> [路径]   # 逐帧数据导出 CSV
     python tools/analyze_shots.py plot   <编号> [路径]   # 生成球场俯视轨迹图 SVG
+    python tools/analyze_shots.py sync   [容器名]        # 从仿真容器拉最新数据到 shots_log/
+    python tools/analyze_shots.py sync --watch [容器]    # 比赛进行中持续同步
 
-不写路径时自动在 /tmp/soccer_shots 或系统临时目录的 soccer_shots 里找
-shots.jsonl。若把文件拷到本地，直接传入路径即可。
+路径寻找顺序：显式路径 > 项目 shots_log/ > 容器内实时数据（未 sync 时自动回退）
+> /tmp/soccer_shots > 系统临时目录。
+
+**比赛还在跑时**（无头模式或 Studio 里），数据实时写在容器内：
+``/run/3v3_runner/team_1/data/var/log/booster_agent/soccer_shots/shots.jsonl``
+所以要么先跑 ``sync`` 拉一份，要么直接 ``list``（会自动同步）。
 
 CSV 列：时间、球坐标/速度、我方每台机器人的坐标/朝向/速度/角速度/是否踢球/
 动作/离球距离，对方机器人坐标。
@@ -19,8 +25,10 @@ from __future__ import annotations
 import csv
 import json
 import os
+import subprocess
 import sys
 import tempfile
+import time
 
 # 自动查找顺序：项目内 shots_log/（推荐放这里） > 容器内默认位置 > 系统临时目录
 _PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -34,10 +42,92 @@ DEFAULT_DIRS = [
 PLOT_DIR = os.path.join(_PROJECT_DIR, "shot_plots")
 
 
-def find_file(explicit: str | None) -> str:
+#: 容器内 3v3 runner 的沙箱目录（不同版本路径不同，按优先级探测）
+CONTAINER_SHOT_PATHS = (
+    "/run/3v3_runner/team_1/data/var/log/booster_agent/soccer_shots/shots.jsonl",
+    "/run/football_team_runner/team_1/data/var/log/booster_agent/soccer_shots/shots.jsonl",
+    "/var/log/booster_agent/soccer_shots/shots.jsonl",
+)
+SIM_IMAGE_HINT = "virtual-robot/virtual-robot"
+#: sync 拉取到本地的位置
+SYNC_DIR = os.path.join(_PROJECT_DIR, "shots_log")
+
+
+def _docker(args: list[str], timeout: int = 30) -> tuple[int, str]:
+    """跑一条 docker 命令，返回 (returncode, stdout)。任何异常都吞掉。"""
+    try:
+        proc = subprocess.run(
+            ["docker", *args], capture_output=True, text=True,
+            timeout=timeout, encoding="utf-8", errors="replace",
+        )
+        return proc.returncode, proc.stdout or ""
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, ""
+
+
+def resolve_container(explicit: str | None = None) -> str:
+    """定位仿真容器：显式 > 按镜像名自动探测。找不到返回空串。"""
+    if explicit:
+        return explicit
+    code, out = _docker(["ps", "-a", "--format", "{{.Image}}\t{{.Names}}\t{{.State}}"])
+    if code != 0:
+        return ""
+    running, stopped = [], []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 3:
+            continue
+        image, name, state = parts[0], parts[1], parts[2].strip().lower()
+        if SIM_IMAGE_HINT in image:
+            (running if state == "running" else stopped).append(name)
+    return (running or stopped or [""])[0]
+
+
+def container_shot_path(container: str) -> str:
+    """返回容器内实际存在的 shots.jsonl 路径；没有则空串。"""
+    for path in CONTAINER_SHOT_PATHS:
+        code, out = _docker(
+            ["exec", container, "bash", "-c",
+             f"test -s {path} && echo yes || echo no"], timeout=15)
+        if code == 0 and out.strip() == "yes":
+            return path
+    return ""
+
+
+def sync_from_container(container: str | None = None, quiet: bool = False) -> str:
+    """把容器内最新的 shots.jsonl 复制到项目 shots_log/，返回本地路径。
+
+    找不到容器/文件时返回空串并打印一条提示（供 list 自动回退使用）。
+    """
+    name = resolve_container(container)
+    if not name:
+        if not quiet:
+            print("[sync] 没找到仿真容器（用 docker ps -a 确认虚拟机器人已启动）")
+        return ""
+    src = container_shot_path(name)
+    if not src:
+        if not quiet:
+            print(f"[sync] 容器 {name} 里没有 shots.jsonl（比赛尚未产生射门？）")
+        return ""
+    os.makedirs(SYNC_DIR, exist_ok=True)
+    dst = os.path.join(SYNC_DIR, "shots.jsonl")
+    code, err = _docker(["cp", f"{name}:{src}", dst], timeout=120)
+    if code != 0:
+        if not quiet:
+            print(f"[sync] docker cp 失败: {err.strip()}")
+        return ""
+    size = os.path.getsize(dst)
+    count = sum(1 for _ in iter_records(dst))
+    if not quiet:
+        print(f"[sync] {name}:{src}\n    -> {dst}\n    {size} 字节，{count} 次射门")
+    return dst
+
+
+def find_file(explicit: str | None, auto_sync: bool = True) -> str:
     """定位 shots.jsonl。显式给了路径就校验，否则按默认目录依次查找。
 
     显式给了目录（而不是文件）时，自动拼接其中的 shots.jsonl。
+    本地找不到时，若 ``auto_sync`` 为真则尝试从仿真容器同步一份。
     """
     if explicit:
         if os.path.isdir(explicit):
@@ -52,10 +142,16 @@ def find_file(explicit: str | None) -> str:
         p = os.path.join(d, "shots.jsonl")
         if os.path.isfile(p):
             return p
+    if auto_sync:
+        print("[info] 本地没找到 shots.jsonl，尝试从仿真容器同步...")
+        synced = sync_from_container()
+        if synced:
+            return synced
     raise SystemExit(
         "没找到 shots.jsonl。可以：\n"
-        "  1) 不写路径，先把文件放到项目下的 shots_log/ 目录；或\n"
-        "  2) 显式指定：python tools/analyze_shots.py list 你的路径/shots.jsonl\n"
+        "  1) 比赛还在跑时直接跑 list（会自动从容器同步）；或\n"
+        "  2) 手动同步：python tools/analyze_shots.py sync\n"
+        "  3) 显式指定：python tools/analyze_shots.py list 你的路径/shots.jsonl\n"
         "已查找过的目录:\n  " + "\n  ".join(DEFAULT_DIRS)
     )
 
@@ -267,6 +363,27 @@ def main(argv: list[str]) -> None:
         if len(argv) < 3:
             raise SystemExit("用法: analyze_shots.py plot <编号> [路径]")
         cmd_plot(find_file(argv[3] if len(argv) > 3 else None), int(argv[2]))
+    elif cmd == "sync":
+        rest = [a for a in argv[2:] if not a.startswith("--")]
+        watch = "--watch" in argv
+        container = rest[0] if rest else None
+        if not watch:
+            sync_from_container(container)
+            return
+        # --watch：持续同步，供比赛进行中边跑边看
+        print(f"[sync] 持续同步中（每 5 秒）。容器: {container or '自动探测'}；Ctrl+C 退出")
+        last = -1
+        try:
+            while True:
+                path = sync_from_container(container, quiet=True)
+                if path:
+                    n = sum(1 for _ in iter_records(path))
+                    if n != last:
+                        print(f"[sync] {time.strftime('%H:%M:%S')}  {n} 次射门  -> {path}")
+                        last = n
+                time.sleep(5)
+        except KeyboardInterrupt:
+            print("\n[sync] 已停止")
     else:
         print(__doc__)
 

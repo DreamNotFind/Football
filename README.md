@@ -54,7 +54,17 @@ docker cp flotk-k1:/run/football_team_runner/team_1/data/var/log/booster_agent/s
 
 容器名可用 `docker ps -a` 查；team 2 的队伍换成 `team_2`。
 
-**3) 看数据**（把 `shots.jsonl` 放在项目下的 `shots_log/` 目录里，命令就不用写路径）：
+**3) 从容器拉数据（比赛还在跑也能拉，推荐）**：
+
+```bash
+python tools/analyze_shots.py sync            # 拉一次，存到 shots_log/shots.jsonl
+python tools/analyze_shots.py sync --watch    # 每 5 秒自动同步，边跑边看新增射门
+```
+
+不用手动 `docker cp`——`sync` 会自动探测仿真容器和容器内数据路径。
+**最省事的是直接跑 `list`**：本地 `shots_log/` 没有文件时会自动从容器同步一份。
+
+**4) 看数据**（`shots.jsonl` 在 `shots_log/` 里时不用写路径）：
 
 ```bash
 python tools/analyze_shots.py list         # 每次射门摘要表
@@ -62,6 +72,9 @@ python tools/analyze_shots.py detail 2     # 指定编号的完整数据 + 首�
 python tools/analyze_shots.py csv    2     # 导出逐帧 CSV（38 列，可用 Excel 画）
 python tools/analyze_shots.py plot   2     # 直接生成球场俯视轨迹图 SVG
 ```
+
+> ⚠️ 注意 `list` 读的是**本地 `shots_log/shots.jsonl`**。如果比赛还在跑，
+> 本地那份是旧快照——先 `sync` 一下（或删掉本地文件让 `list` 自动同步）。
 
 文件在别处时，把路径作为最后一个参数传进去（传目录或完整文件路径都可以）：
 
