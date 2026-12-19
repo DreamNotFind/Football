@@ -268,15 +268,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "not found"}, 404)
                 return
             svg = az.build_trajectory_svg(rec, theme="light")
-            # 生成的同时落盘一份到 shot_plots/，方便直接拿去做文档/汇报。
-            saved = None
-            try:
-                os.makedirs(az.PLOT_DIR, exist_ok=True)
-                saved = os.path.join(az.PLOT_DIR, f"shot_{sid}_trajectory.svg")
-                with open(saved, "w", encoding="utf-8") as fh:
-                    fh.write(svg)
-            except OSError:
-                saved = None
+            # 预览：只返回 SVG 内联显示，**不落盘**。
+            # 只有用户点「下载」或「保存到 shot_plots」时才写文件。
             if qs.get("download", ["0"])[0] == "1":
                 body = svg.encode("utf-8")
                 self.send_response(200)
@@ -318,6 +311,27 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"error": "not found"}, 404)
 
     def do_POST(self) -> None:               # noqa: N802
+        if urlparse(self.path).path.startswith("/api/save/"):
+            # 显式保存一张轨迹图到 shot_plots/（用户点按钮才触发）
+            try:
+                sid = int(urlparse(self.path).path.rsplit("/", 1)[-1])
+            except ValueError:
+                self._json({"error": "bad id"}, 400)
+                return
+            rec = self.index.load_full(sid)
+            if rec is None:
+                self._json({"error": "not found"}, 404)
+                return
+            try:
+                os.makedirs(az.PLOT_DIR, exist_ok=True)
+                out = os.path.join(az.PLOT_DIR, f"shot_{sid}_trajectory.svg")
+                with open(out, "w", encoding="utf-8") as fh:
+                    fh.write(az.build_trajectory_svg(rec, theme="light"))
+                self._json({"ok": True, "path": out})
+            except OSError as exc:
+                self._json({"ok": False, "error": str(exc)}, 500)
+            return
+
         if urlparse(self.path).path == "/api/reload":
             if self.sync_fn is not None:
                 try:
@@ -408,30 +422,62 @@ PAGE_HTML = r"""<!DOCTYPE html>
   .pager .btn { min-width:38px; padding:6px 10px; }
   .pager .cur { background:var(--green-700); color:#fff; border-color:var(--green-700); }
 
-  /* 详情抽屉 */
-  .overlay {
-    position:fixed; inset:0; background:rgba(27,67,50,.32); backdrop-filter:blur(2px);
-    opacity:0; pointer-events:none; transition:opacity .2s; z-index:40;
+  /* ===== 左右分栏：左列表 / 右（摘要 + 详情） ===== */
+  .split { display:flex; gap:16px; align-items:flex-start; }
+  #listPane { transition:flex .18s ease; }
+  /* 右侧详情区：再横向分成 窄栏摘要 + 宽栏详情 */
+  .detail { display:flex; gap:16px; align-items:flex-start; flex:1 1 0; min-width:0; }
+  .side {
+    flex:0 0 300px; position:sticky; top:16px;
+    background:#fff; border:1px solid var(--line); border-radius:14px;
+    box-shadow:0 2px 12px rgba(64,145,108,.07); overflow:hidden;
   }
-  .overlay.show { opacity:1; pointer-events:auto; }
-  .drawer {
-    position:fixed; top:0; right:0; height:100vh; width:min(760px,94vw);
-    background:#fff; box-shadow:-8px 0 30px rgba(27,67,50,.2);
-    transform:translateX(102%); transition:transform .26s cubic-bezier(.3,.8,.4,1);
-    z-index:50; display:flex; flex-direction:column;
+  .side-head {
+    padding:12px 16px; background:linear-gradient(135deg,var(--green-800),var(--green-700));
+    color:#fff; display:flex; align-items:center; gap:10px;
   }
-  .drawer.show { transform:translateX(0); }
-  .drawer-head {
-    padding:18px 22px; border-bottom:1px solid var(--line);
-    display:flex; align-items:center; gap:12px; background:var(--green-50);
+  .side-head .t { font-size:14.5px; font-weight:650; }
+  .side-head .x {
+    margin-left:auto; border:0; background:rgba(255,255,255,.18); color:#fff;
+    width:26px; height:26px; border-radius:8px; cursor:pointer; font-size:15px; line-height:1;
   }
-  .drawer-head h2 { margin:0; font-size:17px; color:var(--green-900); }
-  .drawer-body { padding:20px 22px 40px; overflow-y:auto; flex:1; }
-  .close-x {
-    margin-left:auto; border:0; background:transparent; font-size:22px; line-height:1;
-    color:var(--ink-2); cursor:pointer; padding:4px 8px; border-radius:8px;
+  .side-head .x:hover { background:rgba(255,255,255,.32); }
+  .side-body { padding:14px 16px 18px; }
+  .side-row {
+    display:flex; justify-content:space-between; gap:12px;
+    padding:8px 0; border-bottom:1px dashed #e8f2ec; font-size:13px;
   }
-  .close-x:hover { background:#e4f2e9; color:var(--green-900); }
+  .side-row:last-child { border-bottom:0; }
+  .side-row .k { color:var(--ink-2); }
+  .side-row .v { font-weight:650; color:var(--green-900); font-variant-numeric:tabular-nums;
+                 text-align:right; }
+  .side-row .v.warn { color:var(--red); }
+  .side-row .v.ok { color:var(--green-700); }
+  .side-mini {
+    margin-top:12px; padding-top:12px; border-top:1px solid var(--line);
+    font-size:12.5px; color:var(--ink-2); line-height:1.75;
+  }
+  .main {
+    flex:1 1 auto; min-width:0;
+    background:#fff; border:1px solid var(--line); border-radius:14px;
+    box-shadow:0 2px 12px rgba(64,145,108,.07); padding:18px 20px 28px;
+  }
+  .main-head {
+    display:flex; align-items:center; gap:10px; padding-bottom:12px;
+    border-bottom:1px solid var(--line); margin-bottom:6px;
+  }
+  .main-head h2 { margin:0; font-size:16.5px; color:var(--green-900); }
+  .placeholder {
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    min-height:420px; color:var(--ink-2); gap:8px; text-align:center;
+  }
+  .placeholder .big { font-size:44px; opacity:.35; }
+  .placeholder .hint { font-size:13px; }
+  @media (max-width: 1100px) {
+    .split { flex-direction:column; }
+    .detail { flex-direction:column; width:100%; }
+    .side { flex:1 1 auto; width:100%; position:static; }
+  }
 
   .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; margin-bottom:20px; }
   .cell {
@@ -497,18 +543,31 @@ PAGE_HTML = r"""<!DOCTYPE html>
     <span class="muted" id="dataPath"></span>
   </div>
 
-  <div id="listArea"></div>
-  <div class="pager" id="pager"></div>
-</div>
+  <div class="split" id="split">
+    <div id="listPane" style="flex:1 1 auto; min-width:0;">
+      <div id="listArea"></div>
+      <div class="pager" id="pager"></div>
+    </div>
 
-<div class="overlay" id="overlay"></div>
-<aside class="drawer" id="drawer">
-  <div class="drawer-head">
-    <h2 id="drawerTitle">射门详情</h2>
-    <button class="close-x" id="btnClose">×</button>
+    <!-- 选中某条记录后出现：右半边再分 左窄栏摘要 + 右宽栏详情 -->
+    <div class="detail" id="detail" style="display:none;">
+      <aside class="side">
+        <div class="side-head">
+          <span class="t" id="sideTitle">射门摘要</span>
+          <button class="x" id="btnClose" title="关闭详情">×</button>
+        </div>
+        <div class="side-body" id="sideBody"></div>
+      </aside>
+
+      <section class="main">
+        <div class="main-head">
+          <h2 id="mainTitle">射门详情</h2>
+        </div>
+        <div id="mainBody"></div>
+      </section>
+    </div>
   </div>
-  <div class="drawer-body" id="drawerBody"></div>
-</aside>
+</div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -626,62 +685,64 @@ function renderPager(data) {
   pager.appendChild(el('span', 'muted', `第 ${data.page} / ${data.pages} 页`));
 }
 
-/* ---------------- 详情 ---------------- */
+/* ---------------- 详情：左摘要 + 右详情 ---------------- */
 async function openDetail(id) {
   state.current = id;
-  $('#overlay').classList.add('show');
-  $('#drawer').classList.add('show');
-  $('#drawerTitle').textContent = `射门 #${id} 详情`;
-  const body = $('#drawerBody');
-  body.innerHTML = '<div class="empty loading">加载中…</div>';
+  // 列表收窄，右侧腾出空间给摘 + 详情
+  $('#listPane').style.flex = '0 0 30%';
+  $('#detail').style.display = 'flex';
+  $('#sideTitle').textContent = `射门 #${id}`;
+  $('#mainTitle').textContent = `射门 #${id} 详情`;
+  $('#sideBody').innerHTML = '<div class="loading">加载中…</div>';
+  $('#mainBody').innerHTML = '<div class="empty loading">加载中…</div>';
   try {
     const d = await api(`/api/shot/${id}`);
-    renderDetail(d);
+    renderSide(d);
+    renderMain(d);
   } catch (e) {
-    body.innerHTML = `<div class="empty">加载失败：${e.message}</div>`;
+    $('#mainBody').innerHTML = `<div class="empty">加载失败：${e.message}</div>`;
   }
 }
 
-function renderDetail(d) {
+/* 左窄栏：核心结论，一眼判断这次射门好不好 */
+function renderSide(d) {
   const m = d.meta || {}, r = d.result || {}, pre = d.pre || {};
-  const body = $('#drawerBody');
   const isGoal = r.crossed_goal_line;
-
-  const cells = [
+  const rows = [
     ['射门编号', `#${m.id}`, ''],
     ['射门球员', fmt(m.kicker), ''],
     ['力度来源', m.kind || '–', ''],
-    ['时长 / 帧数', `${fmt(m.duration)}s / ${fmt(m.frames)} 帧`, ''],
+    ['时长', `${fmt(m.duration)} s`, ''],
+    ['帧数', fmt(m.frames), ''],
     ['最高球速', `${fmt(r.max_ball_speed)} m/s`, ''],
     ['总位移', `${fmt(r.ball_travel)} m`, ''],
-    ['朝球门净位移', `${fmt(r.toward_goal)} m`, (r.toward_goal !== undefined && r.toward_goal < 0) ? 'warn' : ''],
-    ['最接近门线', `${fmt(r.closest_to_goal)} m`, (r.closest_to_goal !== undefined && r.closest_to_goal > 2) ? 'warn' : ''],
+    ['朝球门净位移', `${fmt(r.toward_goal)} m`,
+      (r.toward_goal !== undefined && r.toward_goal < 0) ? 'warn' : ''],
+    ['最接近门线', `${fmt(r.closest_to_goal)} m`,
+      (r.closest_to_goal !== undefined && r.closest_to_goal > 2) ? 'warn' : ''],
     ['是否越线', isGoal ? '✓ 进球' : '未越线', isGoal ? 'ok' : ''],
     ['比分变化', r.score_delta ? JSON.stringify(r.score_delta) : '–', ''],
-    ['结束原因', m.reason || '–', ''],
   ];
-
-  let html = '<div class="grid">';
-  for (const [k, v, cls] of cells) {
-    html += `<div class="cell"><div class="k">${k}</div>
-             <div class="v ${cls || ''}">${v}</div></div>`;
+  let html = '';
+  for (const [k, v, cls] of rows) {
+    html += `<div class="side-row"><span class="k">${k}</span>
+             <span class="v ${cls || ''}">${v}</span></div>`;
   }
-  html += '</div>';
-
-  // 射门瞬间球与球员位置
   if (pre.ball) {
-    html += '<h3>射门瞬间</h3><table class="kv-table">';
-    html += `<tr><td>球位置</td><td>x=${fmt(pre.ball.x)}, y=${fmt(pre.ball.y)}</td></tr>`;
-    if (pre.pose) {
-      html += `<tr><td>射门者位置</td><td>x=${fmt(pre.pose.x)}, y=${fmt(pre.pose.y)}, `
-           + `离球 ${fmt(pre.pose.db)} m</td></tr>`;
-    }
-    if (pre.game) {
-      html += `<tr><td>裁判状态</td><td>${pre.game.s || '–'} / set=${pre.game.sp || '–'}`
-           + ` / 剩余 ${fmt(pre.game.left)}s</td></tr>`;
-    }
-    html += '</table>';
+    html += `<div class="side-mini">
+      射门瞬间球在 (${fmt(pre.ball.x)}, ${fmt(pre.ball.y)})`;
+    if (pre.pose) html += `，离球 ${fmt(pre.pose.db)} m`;
+    if (pre.game) html += `<br>裁判 ${pre.game.s || '–'} · 剩余 ${fmt(pre.game.left)}s`;
+    html += `</div>`;
   }
+  $('#sideBody').innerHTML = html;
+}
+
+/* 右宽栏：站表 + 轨迹图 */
+function renderMain(d) {
+  const m = d.meta || {}, r = d.result || {}, pre = d.pre || {};
+  const body = $('#mainBody');
+  let html = '';
 
   if (Array.isArray(pre.ours) && pre.ours.length) {
     html += '<h3>我方站位</h3><table class="kv-table">';
@@ -691,36 +752,42 @@ function renderDetail(d) {
     }
     html += '</table>';
   }
+  if (Array.isArray(pre.opps) && pre.opps.length) {
+    html += '<h3>对方站位</h3><table class="kv-table">';
+    for (const o of pre.opps) {
+      html += `<tr><td>#${o.id}</td>`
+           + `<td>x=${fmt(o.x)}, y=${fmt(o.y)}, 朝向 ${fmt(o.th)}</td></tr>`;
+    }
+    html += '</table>';
+  }
 
-  // 轨迹图
   html += `<h3>轨迹图</h3>
     <div style="margin-bottom:10px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
       <button class="btn primary" id="btnGen">生成轨迹图</button>
+      <button class="btn" id="btnSave" style="display:none;">保存到 shot_plots/</button>
       <a class="btn" id="lnkDownload" style="display:none; text-decoration:none;">下载 SVG</a>
-      <button class="btn" id="btnToggleSvg" style="display:none;">收起</button>
       <span class="muted" id="genHint"></span>
     </div>
     <div class="plot-box" id="plotBox">
-      <span class="muted">点击「生成轨迹图」渲染（同时自动保存到 shot_plots/）</span>
+      <span class="muted">点击「生成轨迹图」预览（不会自动下载或保存）</span>
     </div>`;
 
   body.innerHTML = html;
-  const genBtn = $('#btnGen');
-  genBtn.addEventListener('click', () => generatePlot(m.id));
+  $('#btnGen').addEventListener('click', () => generatePlot(m.id));
+  $('#btnSave').addEventListener('click', () => savePlot(m.id));
 }
+
+let currentSvg = null;
 
 async function generatePlot(id) {
   const box = $('#plotBox');
   const genBtn = $('#btnGen');
+  const saveBtn = $('#btnSave');
   const dl = $('#lnkDownload');
-  const toggle = $('#btnToggleSvg');
   const hint = $('#genHint');
 
-  // 已生成则切换显示/隐藏，避免重复渲染
-  if (box.dataset.loaded === '1') {
-    const hidden = box.style.display === 'none';
-    box.style.display = hidden ? 'flex' : 'none';
-    toggle.textContent = hidden ? '收起' : '展开';
+  if (box.dataset.loaded === '1') {   // 已生成：不重复渲染
+    hint.textContent = '已生成';
     return;
   }
 
@@ -729,12 +796,14 @@ async function generatePlot(id) {
   box.innerHTML = '<span class="loading">渲染轨迹图…</span>';
   try {
     const svg = await api(`/api/plot/${id}`);
+    currentSvg = svg;
     box.innerHTML = svg;
     box.dataset.loaded = '1';
+    // 只显示、不自动下载；保存/下载都要用户主动点
+    saveBtn.style.display = 'inline-block';
     dl.href = `/api/plot/${id}?download=1`;
     dl.style.display = 'inline-block';
-    toggle.style.display = 'inline-block';
-    hint.textContent = `已保存：shot_plots/shot_${id}_trajectory.svg`;
+    hint.textContent = '已生成（未保存）';
   } catch (e) {
     box.innerHTML = `<span class="muted">生成失败：${e.message}</span>`;
     hint.textContent = '';
@@ -743,16 +812,34 @@ async function generatePlot(id) {
   }
 }
 
-function closeDrawer() {
-  $('#overlay').classList.remove('show');
-  $('#drawer').classList.remove('show');
+async function savePlot(id) {
+  const hint = $('#genHint');
+  const saveBtn = $('#btnSave');
+  saveBtn.disabled = true;
+  try {
+    const r = await api(`/api/save/${id}`, { method: 'POST' });
+    if (r.ok) {
+      hint.textContent = `已保存：${r.path}`;
+      toast('已保存到 shot_plots/');
+    } else {
+      hint.textContent = '保存失败：' + (r.error || '');
+    }
+  } catch (e) {
+    hint.textContent = '保存失败：' + e.message;
+  } finally {
+    saveBtn.disabled = false;
+  }
+}
+
+function closeDetail() {
+  $('#listPane').style.flex = '1 1 auto';
+  $('#detail').style.display = 'none';
   state.current = null;
 }
 
 /* ---------------- 事件绑定 ---------------- */
-$('#overlay').addEventListener('click', closeDrawer);
-$('#btnClose').addEventListener('click', closeDrawer);
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+$('#btnClose').addEventListener('click', closeDetail);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDetail(); });
 
 $('#segOnly').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
