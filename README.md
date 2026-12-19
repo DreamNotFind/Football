@@ -1,116 +1,245 @@
-Simplified Version of Booster Champion 3v3 Soccer Tournament agent
+# Booster Champion 3V3 足球策略
 
-This strategy framework has been greatly simplified to make it easier for players to implement, but it still needs optimization to achieve the best results. Players should try it out thoroughly in a simulation environment and only use it in the competition after successful debugging.
+Booster Studio 里跑的 3v3 机器人足球策略（Python），附带一整套**射门数据记录与分析工具**。
 
-# How to use
-1. Download [Booster Studio](https://studio.booster.tech/)
-2. Open this project from Booster Studio
-3. Waiting for environment prepare
-4. Select a Virtual Robot
-4. Just click "Activate, build, deploy and run agent"
+> 策略框架来自官方简化版；本仓库在它之上加了：射门数据记录器、无头跑比赛、实时比赛监测、射门数据可视化浏览器。
 
-# 版本管理（Git）
+---
 
-本项目已初始化为 Git 仓库，分支 `main`。每完成一次有意义的改动就存档一个版本：
+## 目录
+
+- [1. 快速开始](#1-快速开始)
+- [2. 目录结构](#2-目录结构)
+- [3. 日常工作流](#3-日常工作流)
+- [4. 工具详解](#4-工具详解)
+  - [4.1 跑比赛](#41-跑比赛)
+  - [4.2 看比赛](#42-看比赛)
+  - [4.3 看射门数据](#43-看射门数据)
+- [5. 数据到底写在哪](#5-数据到底写在哪)
+- [6. 常见问题](#6-常见问题)
+- [7. 附录：数据字段](#7-附录数据字段)
+
+---
+
+## 1. 快速开始
+
+### 环境准备（只需一次）
+
+1. 下载 [Booster Studio](https://studio.booster.tech/) 并打开本项目
+2. 等环境准备完成
+3. 左侧 **ROBOTS** 面板 → 选 **Virtual robot** → 启动容器
+4. 点右上角 **运行** 按钮一次，让 Studio 把 3v3 运行栈注入容器
+
+> ⚠️ 第 3、4 步是后续所有命令行工具的前提。容器带租约检查，**手动 `docker start` 会被 Studio 立刻停掉**。
+
+### 验证环境
+
+在项目根目录打开终端，执行：
+
+```bash
+python tools/headless_match.py --check
+```
+
+正常输出：
 
 ```
-git status                          # 1. 看哪些文件被改过
-git diff                            # 2. 看具体改了什么（可加文件名只看一个文件）
-git add -A                          # 3. 把改动放进暂存区
-git commit -m "说明这次改了什么"     # 4. 存档成一次提交
-git tag 赛前-v1                     # 5.（可选）给当前版本打标签，方便赛后对比
+[环境] 容器     : flotk-k1
+[环境] runner   : /tmp/booster_agent_deploy/football3v3_runner/run.py
+[环境] 双方 agent: com.example.test1 (team1) vs com.booster.default3v3ai (team2)
+[检查] 环境就绪，可以加 --check 之外的参数正式开赛。
 ```
 
-回退：`git checkout -- 文件` 丢弃单文件改动；`git reset --hard HEAD~1` 回到上一个版本。
-实验性战术建议开分支：`git switch -c 试三前锋`，不满意就 `git switch main` 回来。
-`build/`、`__pycache__/` 已加入 `.gitignore`，不会入库。
+### 跑第一场无头比赛
 
-# 射门数据记录（分析射门策略用）
+```bash
+python tools/headless_match.py
+```
 
-策略内置了射门数据记录器：每次我方射门都会自动采一整套数据，用于赛后还原过程、
-定位失败原因（打偏、力度不足、被挡、站位不对等）。
+不打开任何仿真窗口，一直跑到比赛结束，最后打印比分。
 
-## 记录了什么
+### 看这场的射门数据
 
-每次射门一条 JSON，字段分层如下：
+```bash
+python tools/shot_viewer.py --sync
+```
 
-| 字段 | 内容 |
+浏览器自动打开，能看到每次射门的摘要、详情和轨迹图。
+
+---
+
+## 2. 目录结构
+
+```
+├── src/                      策略代码（改战术改这里）
+│   ├── main.py               比赛阶段状态机 + 各 _act_* 行为
+│   ├── player.py             单机器人动作（attack / guard / support ...）
+│   ├── param.py              ★ 所有可调参数（力度、速度、阈值、距离）
+│   ├── utils/shot_recorder.py  射门数据记录器
+│   └── framework/            平台层（不要改）
+│
+├── tools/                     分析与运行工具
+│   ├── headless_match.py     无头跑比赛
+│   ├── watch_match.py        实时监测比分与事件
+│   ├── analyze_shots.py      命令行分析射门数据
+│   ├── shot_viewer.py        网页版射门数据浏览器
+│   └── test_shot_recorder.py 记录器离线自测
+│
+├── shots_log/                 射门原始数据（自动生成，不入库）
+├── shot_plots/                轨迹图 / CSV / 事件流（自动生成，不入库）
+└── booster match runner/     社区插件参考文档
+```
+
+**改战术只看前三个文件**：`main.py`（怎么分工）、`player.py`（单个动作怎么做）、`param.py`（数值多少）。
+
+---
+
+## 3. 日常工作流
+
+```
+① 改策略          → src/main.py / player.py / param.py
+       ↓
+② 无头跑一场      → python tools/headless_match.py
+       ↓
+③ 看比分和事件    → python tools/watch_match.py --run（跑的同时看）
+       ↓
+④ 拉射门数据      → python tools/analyze_shots.py sync
+       ↓
+⑤ 在浏览器分析    → python tools/shot_viewer.py
+       ↓
+⑥ 根据数据调参    → 回头改 ④ 里看到的问题
+```
+
+每一步都可以单独用，也可以串起来（见第 4 节）。
+
+---
+
+## 4. 工具详解
+
+> 所有命令都在**项目根目录**执行。终端里必须带 `python` 前缀——只输入 `tools/xxx.py` 是用编辑器打开文件，不会执行。
+
+### 4.1 跑比赛
+
+#### 无头跑（推荐，不开窗口）
+
+```bash
+python tools/headless_match.py
+```
+
+| 参数 | 说明 |
 |---|---|
-| `meta` | 射门编号、射门机器人 id、触发类型（力度来源，如 `shot_midfield` / `set_play_corner`）、起止时刻、时长、帧数 |
-| `pre` | 射门瞬间：球的位置；射门者的位置/朝向/离球距离；我方全部机器人位置朝向与动作角色；对方全部机器人位置朝向；比分；策略阶段；裁判状态（含 `set_play`、剩余时间） |
-| `kick_cmds` | 逐条记录的踢球指令：时间、场地系方向、机体系方向、力度、球在机体系坐标、瞄准点、力度来源、是否瞄准球门（连续重复指令已去重） |
-| `frames` | 逐帧快照：球 `x/y/vx/vy/spd/age`；我方每台 `x/y/朝向/速度/角速度/是否踢球/动作标签/离球距离/受罚/倒地/模式`；对方每台 `x/y/朝向/离球距离`；比分、阶段、角色分配。**含射门前 45 帧预录**，能还原助跑与站位 |
-| `result` | 球的最高速度、总位移、朝对方球门的净位移、最近距离门线、是否越过门线、比分变化 |
+| `--check` | 只检查环境，不开赛 |
+| `--max-seconds 600` | 安全阀，最多跑 600 秒；默认 `0` = 跑到比赛结束 |
+| `--teams A B` | 指定双方 agent id |
+| `--container flotk-k1` | 指定容器，默认自动探测 |
+| `--keep-runner` | 结束后保留 runner 不清理 |
 
-## 怎么用
-
-**1) 正常跑比赛**，数据会自动写盘（`play()` 里只做内存采样，序列化和写文件在后台线程，不影响比赛节奏）。
-
-**2) 比赛结束后取数据**（数据写在 agent 日志目录，沙箱里的 `/tmp` 会随比赛销毁，不要用）：
+常用组合：
 
 ```bash
-docker cp flotk-k1:/run/football_team_runner/team_1/data/var/log/booster_agent/soccer_shots/shots.jsonl .
+# 先体检
+python tools/headless_match.py --check
+
+# 跑一场完整的
+python tools/headless_match.py
+
+# 只跑 5 分钟就收
+python tools/headless_match.py --max-seconds 300
+
+# 自己和自己的旧版本对打
+python tools/headless_match.py --teams com.example.test1 com.example.test1.old
 ```
 
-容器名可用 `docker ps -a` 查；team 2 的队伍换成 `team_2`。
+流程：检查环境 → 清理旧 runner → 启动 `run.py` → 等 `/health` 就绪 → 开赛 → 打印比分 → 收尾并导出事件流。
 
-**3) 从容器拉数据（比赛还在跑也能拉，推荐）**：
+`Ctrl+C` 会安全中断（先 `POST /match/end` 再清理，不会弄坏仿真容器）。
+
+#### 带可视化跑
+
+在 Studio 里直接点 **激活、构建、部署和运行** 即可，和官方流程一致。
+
+#### 跑的同时看实时信息
 
 ```bash
-python tools/analyze_shots.py sync            # 拉一次，存到 shots_log/shots.jsonl
-python tools/analyze_shots.py sync --watch    # 每 5 秒自动同步，边跑边看新增射门
+python tools/watch_match.py --run
 ```
 
-不用手动 `docker cp`——`sync` 会自动探测仿真容器和容器内数据路径。
-**最省事的是直接跑 `list`**：本地 `shots_log/` 没有文件时会自动从容器同步一份。
+输出（底部状态栏每秒刷新，事件往上追加）：
 
-**4) 看数据**（`shots.jsonl` 在 `shots_log/` 里时不用写路径）：
+```
+[10:00] > 比赛开始  0:0
+[09:00] - 界外球：由 对方 开出
+[08:32] [GOAL] 进球！对方  比分 0:1  (球越过球门线)
+[07:00] [PEN] 判罚：对方 robot6  站位违规 30s  防守方干扰定位球
+比分 1:1  |  剩余 06:12  |  进行中  |  角球  |  (我方开)  |  倒计时 41s
+```
+
+### 4.2 看比赛
+
+#### 终端实时监测（比赛已在跑时）
 
 ```bash
-python tools/analyze_shots.py list         # 每次射门摘要表
-python tools/analyze_shots.py detail 17    # 指定编号的完整数据 + 首帧预览
-python tools/analyze_shots.py csv    17    # 导出逐帧 CSV（38 列，可用 Excel 画）
-python tools/analyze_shots.py plot   17    # 直接生成球场俯视轨迹图 SVG
+python tools/watch_match.py
 ```
 
-> ⚠️ 注意 `list` 读的是**本地 `shots_log/shots.jsonl`**。如果比赛还在跑，
-> 本地那份是旧快照——先 `sync` 一下（或删掉本地文件让 `list` 自动同步）。
+不需要自己开赛，比赛由 Studio 或其他脚本跑起来后，这个命令附加监视。
 
-文件在别处时，把路径作为最后一个参数传进去（传目录或完整文件路径都可以）：
+#### 回放历史事件流
 
 ```bash
-python tools/analyze_shots.py list D:\备份\shots.jsonl
-python tools/analyze_shots.py plot 17 D:\备份
+python tools/watch_match.py --from-start --interval 0.05
 ```
 
-`plot` 和 `csv` 的输出统一放在项目下的 **`shot_plots/`** 目录（已加入 `.gitignore`，不会入库）：
-- `shot_plots/shot_2_trajectory.svg` — 球场俯视轨迹图，浏览器双击就能看：绿底球场、
-  球轨迹用颜色表示速度（青=慢、红=快）、我方机器人红色实心（带朝向白线）、
-  对方蓝色空心、对方球门黄线，顶部标注时长/帧数/最高球速/是否越线。
-  **这是看射门最直观的方式。**
-- `shot_plots/shot_2.csv` — 逐帧数据表，用 Excel 或脚本做进一步分析。
+事件流文件在 `shot_plots/headless_events_*.jsonl`，会自动读取容器内的最新记录。
 
-### 用 Excel 画轨迹（`csv` 的用法）
+### 4.3 看射门数据
 
-`csv` 导出的是「一行 = 一帧」的表格，每行是那个瞬间的完整快照：
+#### 网页浏览器（推荐）
 
-| 列 | 含义 |
+```bash
+python tools/shot_viewer.py --sync
+```
+
+功能：
+
+- **分页列表**：每页 10 条，只读当前页需要的行（2000 条也不卡）
+- **只看进球**：一键筛选得分射门
+- **点行看详情**：跳到独立页面 `/shot/17`，可收藏/分享
+- **生成轨迹图**：即时预览，需要时再点「保存」或「下载」
+
+详情页内容：摘要指标卡片（异常值标红）→ 射门瞬间球与球员位置 → 双方站位表 → 轨迹图。
+
+轨迹图的读法：
+
+| 元素 | 含义 |
 |---|---|
-| `t`, `dt` | 时刻、距上一帧的间隔（约 0.033 s） |
-| `ball_x`, `ball_y` | 球在球场上的坐标（米，中心为原点） |
-| `ball_vx`, `ball_vy`, `ball_spd` | 球的速度分量与速率（m/s） |
-| `r1_x`, `r1_y` | 1 号机器人的坐标 |
-| `r1_th` | 朝向（弧度，0 = 指向对方球门） |
-| `r1_vx`, `r1_vy`, `r1_spd`, `r1_w` | 速度分量、速率、角速度 |
-| `r1_db` | 离球距离 |
-| `r1_k`, `r1_a` | 是否在踢球、当前动作标签 |
-| `r2_*`, `r3_*` | 同上，2、3 号机器人 |
+| 灰色虚线 | 出脚**前**的球路（预录的来球/助跑段） |
+| 白底青圈 + 「出脚」 | **出脚那一帧**，此处机器人与球严格同帧 |
+| 青→红彩色弧线 | 出脚后的球轨迹，颜色=球速（青慢红快） |
+| 红实心圆 + 白线 | 我方机器人（白线是朝向） |
+| 蓝空心圆 | 对方机器人 |
+| 黄线 | 对方球门 |
 
-画球轨迹：选中 `ball_x` 和 `ball_y` 两列 → 插入 → 散点图（带平滑线）→ 横轴 `ball_x`、纵轴 `ball_y`。
-要加机器人：图表右键「选择数据」→ 添加 → X 选 `r1_x`、Y 选 `r1_y`，名字填「1号」，重复加 r2/r3。
+#### 命令行分析
 
-两个要注意的地方：Excel 纵轴方向与球场相反，双击纵轴勾选「逆序刻度值」；散点图不会自动
-保持 1:1 比例，把图表区拉成 14:9 才不会把轨迹压扁。嫌麻烦就直接用 `plot`。
+```bash
+# 从容器拉最新数据（比赛进行中也能拉）
+python tools/analyze_shots.py sync
+
+# 列出所有射门摘要
+python tools/analyze_shots.py list
+
+# 看某一次的完整数据
+python tools/analyze_shots.py detail 17
+
+# 导出逐帧 CSV（可用 Excel 画图）
+python tools/analyze_shots.py csv 17
+
+# 生成单张轨迹图 SVG
+python tools/analyze_shots.py plot 17
+
+# 只给 1~20 号里进球的射门批量出图
+python tools/analyze_shots.py plot-goals 1 20
+```
 
 `list` 输出示例：
 
@@ -120,255 +249,169 @@ python tools/analyze_shots.py plot 17 D:\备份
    2    1   shot_midfield   2.56   108  15.19  13.84   1.24   -0.41  True   [1,0]  ← 进球
 ```
 
-`closest` 是球最接近对方门线的距离：明显大于 0 说明球没滚到门前（力度不够或方向偏）；
-`toGoal` 很小甚至为负说明球没往球门方向走。
+怎么读：
 
-## 记录开关（`src/param.py`）
+| 指标 | 含义 | 异常信号 |
+|---|---|---|
+| `maxSpd` | 球的最高速度 | 过高（>35）可能力度过大，过低（<8）力度不足 |
+| `travel` | 球走的总路程 | 配合 `toGoal` 看是否绕路 |
+| `toGoal` | 朝对方球门的净位移 | **接近 0 或负数 = 球根本没往球门走** |
+| `closest` | 到门线的最近距离 | **>2 m = 球没滚到门前** |
+| `goal?` | 是否越过门线 | |
 
-| 参数 | 作用 |
-|---|---|
-| `SHOT_RECORD_ENABLED` | 总开关，关掉后完全不采样、不写文件 |
-| `SHOT_RECORD_DIR` | 输出目录；留空自动挑选（环境变量 `SOCCER_SHOT_LOG_DIR` > agent 日志目录 > /tmp > 系统临时目录） |
-| `SHOT_RECORD_PREROLL_FRAMES` | 射门前预录帧数，默认 45（约 1.5 s） |
-| `SHOT_RECORD_POSTROLL_FRAMES` | 射门结束后跟录帧数，默认 60（约 2 s，用于观察球飞出后的轨迹） |
-| `SHOT_RECORD_MAX_FRAMES` | 单次射门最多帧数，默认 900，防止异常无限增长 |
-| `SHOT_RECORD_MAX_MB` | 单文件上限，超过后自动滚动到 `shots_0002.jsonl` |
-| `SHOT_RECORD_SUMMARY_LOG` | 每次射门结束在 Studio 日志打一行 `[shot] #N ...` 摘要 |
-
-启动时日志会打印 `[shot_recorder] writing to <路径>`，可据此确认是否开启。
-
-## 自测
-
-不需要仿真，可直接验证记录链路：
+#### 自测记录链路（不开仿真）
 
 ```bash
 python tools/test_shot_recorder.py
 ```
 
-模拟 3 台机器人跑 120 帧、包含两次射门，检查文件生成、字段完整性、速度差分、
-预录帧、射门编号连续性等。全部通过会打印 `全部检查通过 [OK]`。
+模拟 3 台机器人、两次射门，检查文件生成与字段完整性。全部通过打印 `全部检查通过 [OK]`。
 
-# 射门记录网页浏览器（推荐用它看数据）
+---
 
-`tools/shot_viewer.py` 起一个本地网页，用浏览器查看所有射门记录——比终端表格直观得多：
+## 5. 数据到底写在哪
 
-```bash
-python tools/shot_viewer.py              # 自动打开浏览器（默认 8765，被占用会自动换端口）
-python tools/shot_viewer.py --sync       # 先从仿真容器拉最新数据再打开
-python tools/shot_viewer.py --port 9000 --no-browser
-```
+**这是最容易踩的坑。**
 
-界面支持：
+| 数据 | 写入位置 | 怎么取 |
+|---|---|---|
+| 射门数据 | 容器内 `.../booster_agent/soccer_shots/shots.jsonl` | `python tools/analyze_shots.py sync` |
+| 比赛事件流 | 容器内 `.../game-control/events.jsonl` | `headless_match.py` 结束时自动导出 |
+| 轨迹图 / CSV | 项目 `shot_plots/` | 直接看 |
 
-| 功能 | 说明 |
-|---|---|
-| **分页列表** | 每页 10 条（可切 20/50），**只读当前页需要的行**，不管有 20 条还是 2000 条都一样快 |
-| **只看进球** | 一键切到进球射门（按 `crossed_goal_line` 过滤），用于快速复盘得分 |
-| **摘要列** | 编号、球员、力度来源、时长、帧数、最高球速、总位移、朝球门净位移、距门线、是否进球、比分变化 |
-| **点开详情（独立页面）** | 点击任意一行会**跳转到独立详情页 `/shot/<编号>`**（不是弹窗、不是侧栏），整页都是这条射门：顶部 `← 返回列表` + 标题，然后单栏流式布局——**摘要指标卡片**（11 项，朝球门净位移为负、距门线 >2 m 会标红）→ 射门瞬间一行说明 → 我方/对方站位表（宽屏并排）→ 轨迹图区。URL 可直接收藏/分享，浏览器后退即回列表 |
-| **生成轨迹图（只预览）** | 点「生成轨迹图」即时渲染并在宽栏内显示（浅色主题、球轨迹按速度渐变着色），**不会自动下载、不会自动落盘**。需要保存时才点旁边的「保存到 shot_plots/」（按钮旁显示最终路径）或「下载 SVG」（浏览器另存为） |
-| **直接访问详情** | 地址栏输 `http://127.0.0.1:18080/shot/17` 即可直达。编号不存在会显示友好的 404 页 |
-| **重新加载** | 比赛进行中先 `sync`，再点右上角 ↻，新射门立刻出现 |
+> ⚠️ 比赛沙箱里的 `/tmp` 是临时文件系统，比赛一结束就销毁。所以射门数据**默认写 agent 自己的日志目录**，由 3v3 运行器挂载出来，比赛后仍在。
 
-配色是浅色系、主题绿（`#2d6a4f` → `#52b788`），左中右三栏信息层级清楚：
-表格看全貌 → 点行看单条 → 生成图看轨迹。
-
-## 实现要点
-
-- **启动只建索引**：扫一遍 `shots.jsonl`，只留每行的 `meta`/`result`/`pre` 摘要与
-  **字节偏移**，3 MB 的逐帧数据不进内存。
-- **按需读取**：翻页/详情/生成图时才用 offset `seek` 到那一行解析。
-- **SVG 复用**：轨迹图直接调 `analyze_shots.build_trajectory_svg()`，与
-  `plot` / `plot-goals` 命令输出完全一致，不会出现两套渲染逻辑。
-- **接口**：页面 `/` 与 `/shot/<id>`；数据接口 `/api/info`、`/api/shots`、
-  `/api/shot/<id>`、`/api/plot/<id>`（`?download=1` 下载）、`/api/save/<id>`（POST 保存）、
-  `/api/plots`、`/api/reload`。
-- **详情是独立页面**：后端把 `/shot/<id>` 渲染成同一个 HTML 模板（注入编号），
-  前端读到编号就只渲染详情视图、隐藏列表视图，所以是真正的页面跳转而非弹层。
-
-## 命令行方式（批量出图/无界面时用）
-
-需要把进球射门批量导出成 SVG 文件时：
+手动取数据（一般不需要，`sync` 已封装）：
 
 ```bash
-python tools/analyze_shots.py plot-goals 1 20    # 1~20 号里所有进球各出一张 SVG
-python tools/analyze_shots.py plot 17            # 单张
+docker cp flotk-k1:/run/3v3_runner/team_1/data/var/log/booster_agent/soccer_shots/shots.jsonl .
 ```
 
-# 无头运行（不开仿真窗口）
+---
 
-`tools/headless_match.py` 可以在**不打开任何可视化窗口**的情况下跑完整一场 3v3 比赛，
-适合批量跑数据、长时间调参、服务器上跑。
+## 6. 常见问题
 
-> ⚠️ 在终端里必须敲 `python tools/headless_match.py`。只输入 `tools/headless_match.py`
-> 会用编辑器把这个文件**打开**，不会执行它。
+<details>
+<summary><b>跑完比赛 VmmemWSL 占用 CPU/内存很高</b></summary>
 
-## 它为什么是"无头"
+**不是脚本残留**，是 Docker 的 WSL2 虚拟机在跑仿真。
 
-Booster 的 `football3v3_runner/run.py` 本身只跑**物理仿真 + 两个 agent 沙箱**，
-不含任何 viewer。你平时看到的画面是 Booster Studio 额外打开的 Webots 前端。
-所以无头 = 只启动 `run.py`，用容器内的 game-control HTTP 接口（默认 38383）
-开赛、读比分，完全不碰可视化层。
+- 占用来自容器里的 `booster-physics`（MuJoCo 物理仿真，约 1 核 + 1.5 GB）
+- 仿真容器一启动就以实时速率跑物理步进，与有没有比赛无关
 
-## 前置条件（必须先做）
-
-1. **在 Booster Studio 里启动仿真容器**。容器内置租约检查（日志会打印
-   `Studio owner lease expired; stopping simulator container`），
-   手动 `docker start` 起来的容器会被它自己停掉，所以这一步无法绕过。
-2. 在 Studio 里点过一次**「运行」**按钮，让容器里存在 3v3 运行栈
-   （`run.py`、38383 接口、`agents/extract` 目录）。容器重建后要重新点。
-3. 我方 agent 已部署到容器（Studio 运行一次即可，或用 Match Runner 上传）。
-
-## 用法
-
-```bash
-# 只检查环境（容器在不在、run.py 有没有、agent 齐不齐）
-python tools/headless_match.py --check
-
-# 直接开跑：我方 vs 默认 AI，一直跑到仿真判定比赛结束（默认不设时限）
-python tools/headless_match.py
-
-# 加安全阀：最多 10 分钟，超时主动结束
-python tools/headless_match.py --max-seconds 600
-
-# 指定双方 agent 与容器
-python tools/headless_match.py --teams com.example.test1 com.booster.default3v3ai \
-    --container flotk-k1
-
-# 跑完保留 runner（默认会 POST /match/end 并清理进程）
-python tools/headless_match.py --keep-runner
-```
-
-> 一键跑完的完整流程（默认参数）：检查环境 → 清理旧 runner → 启动 run.py →
-> 等 `/health` 就绪 → `POST /match/start` → 每 3 秒打印比分 → 比赛结束自动
-> `POST /match/end` 收尾 → 导出事件流。全程不需要打开仿真窗口。
-> 用 `Ctrl+C` 也能安全中断（不会误杀仿真容器）。
-
-运行时的输出示例：
-
-```
-[环境] 容器     : flotk-k1
-[环境] runner   : /tmp/booster_agent_deploy/football3v3_runner/run.py
-[环境] 双方 agent: com.example.test1 (team1) vs com.booster.default3v3ai (team2)
-[停止] 清理旧 runner 与残留 agent 进程...
-[启动] python3 run.py --publish-logs --teams com.example.test1 com.booster.default3v3ai
-[等待] runner 就绪（最多 90s）...
-[就绪] ready=True checks={'team1': True, 'team2': True}
-[开赛] POST /match/start
-[   0s] 比分 0:0  状态 playing  比赛时长 0s
-[  31s] 比分 1:0  状态 playing  比赛时长 31s
-...
-比赛结束  最终比分（我方:对方）= 1:0  （仿真判定结束）
-事件日志已导出: shot_plots/headless_events_20261219-174500.jsonl
-```
-
-比赛结束后会自动把容器内最近的事件流导出到 `shot_plots/`，
-射门数据仍由策略自己写入 agent 日志目录（见上一节），两者可对照分析。
-
-## 实现要点（踩过的坑）
-
-| 问题 | 处理 |
-|---|---|
-| 38383 只在容器内监听 | 所有 HTTP 调用都走 `docker exec <容器> curl` |
-| runner 路径随版本变化 | 同时探测 `/usr/local/booster_agent/...` 和 `/tmp/booster_agent_deploy/...` |
-| 旧 `ros2 launch` 父进程残留导致新 agent 起不来 | 只按 `cgroup.kill` + `run.pid` + 精确的 `python3 run.py ... --teams` 命令行清理，最后清 `ros2 launch`/`pyagent`（保留系统守护进程与默认 demo agent） |
-| **绝不能 `pkill -f football3v3`** | 容器里跑着**同名**的仿真主进程，`-f` 会匹配到它并 SIGKILL，Studio 立刻报 `Simulator process terminated by SIGKILL (exit code 137)`、虚拟机器人直接死掉。这个坑已经踩过并修掉 |
-| 手动 `docker start` 会被停 | 脚本检测到容器未运行就提示去 Studio 启动，不硬试 |
-| 容器重建后栈丢失 | `--check` 会明确报「找不到 run.py，请点一次运行按钮」 |
-
-## 关于 VmmemWSL 占用高
-
-无头跑完后如果发现 Windows 里 `VmmemWSL` 进程 CPU/内存很高，**不是无头脚本残留**：
-
-- `VmmemWSL` 是 **Docker Desktop 的 WSL2 虚拟机**，所有容器都跑在里面。
-- 占用主要来自 `flotk-k1` 容器里的 `booster-physics`（MuJoCo 物理仿真主进程，
-  约 1 核 + 1.5 GB）和配套的 `bs-ext-*` 感知/发布进程——这些**属于仿真容器本身**，
-  它一启动就以实时速率跑物理步进，与是否有比赛无关。
-
-确认无头脚本已清理干净（应该查不到 `run.py` / `supervisor.py` / `pyagent`）：
+确认无头脚本已清理干净：
 
 ```bash
 docker exec flotk-k1 ps -eo args | grep -E "run.py|supervisor|pyagent" | grep -v grep
 ```
 
-想彻底降下来就**在 Studio 里停掉虚拟机器人容器**（或 `docker stop flotk-k1`，
-但下次用之前要回 Studio 重新启动）。脚本收尾时只会清掉 runner 和历史沙箱目录，
-不会去碰仿真容器本身。
+想降下来就在 **Studio 里停掉虚拟机器人**（下次用前要回 Studio 重新启动）。
 
-# 实时监测比赛（看比分 / 进球 / 出界 / 犯规）
+</details>
 
-`tools/watch_match.py` 在终端里实时显示比赛：底部是滚动的状态栏（比分、剩余时间、
-比赛状态、当前定位球），上方按时间顺序追加关键事件：
+<details>
+<summary><b>容器跑不起来 / 提示 lease expired / Studio 报 SIGKILL 137</b></summary>
 
-```
-监测中：容器 flotk-k1  事件日志 .../events.jsonl
-从第 552 行开始监听事件；按 Ctrl+C 退出
-------------------------------------------------------------------------------
-[10:00] > 比赛开始  0:0
-[09:00] - 界外球：由 对方 开出
-[08:32] [GOAL] 进球！对方  比分 0:1  (球越过球门线)
-[07:00] [PEN] 判罚：对方 robot6  站位违规 30s  防守方干扰定位球
-       \ Defender away:3 touched the ball before the kicking side...
-[06:10] [GOAL] 进球！我方  比分 1:1  (球越过球门线)
-[03:47] < 界外球重罚：对方  -  定位球出界，重罚  比分 1:1
-[02:47] X 进球无效：对方  -  间接任意球未经过第二人触球  比分 1:1
-[01:37] - 角球：由 我方 开出
-[00:02] # 比赛结束  最终比分 1:1  (operator_finish)
-```
+- **lease expired**：容器必须由 Studio 启动并持有，手动 `docker start` 会被自己停掉
+- **SIGKILL 137**：早期版本的清理逻辑用了 `pkill -f football3v3`，会误杀同名仿真主进程。**已修复**，现在只按 cgroup + `run.pid` + 精确命令行清理
 
-底部状态栏每秒刷新（覆盖重写，不会刷屏）：
+</details>
 
-```
-比分 2:1  |  剩余 06:12  |  进行中  |  角球  |  (我方开)  |  倒计时 41s
-```
+<details>
+<summary><b>找不到 run.py / 一直卡在 Health</b></summary>
 
-## 用法
+容器重建后，3v3 运行栈会丢失。回 Studio **点一次「运行」按钮**重新注入。
 
 ```bash
-# 只看不跑：比赛已经由 Studio 或 headless_match.py 跑起来时，附加一个监视器
-python tools/watch_match.py
-
-# 一边开赛一边监测（推荐，等价于 headless_match.py + 监视器）
-python tools/watch_match.py --run
-
-# 指定双方 / 容器 / 刷新间隔 / 安全阀
-python tools/watch_match.py --run --max-seconds 600 --interval 2
-python tools/watch_match.py --run --teams com.example.test1 com.booster.default3v3ai
-python tools/watch_match.py --container flotk-k1
-
-# 回放历史比赛（从 events.jsonl 第 1 行开始）
-python tools/watch_match.py --from-start --interval 0.05
+python tools/headless_match.py --check   # 会明确告诉你缺什么
 ```
 
-`--run` 模式下 Ctrl+C 会先 `POST /match/end` 再清理 runner，不会弄坏仿真容器。
+</details>
 
-## 显示哪些事件
+<details>
+<summary><b>analyze_shots list 只有几条旧数据</b></summary>
 
-| 事件 | 显示 |
+`list` 读的是**本地** `shots_log/shots.jsonl`。比赛在跑时数据写在容器里，先同步：
+
+```bash
+python tools/analyze_shots.py sync
+```
+
+或者直接删掉本地文件，让 `list` 自动从容器同步。
+
+</details>
+
+<details>
+<summary><b>shot_viewer 打不开 / 端口报错</b></summary>
+
+Windows 上 8765 可能落在 Hyper-V 保留端口区（`WinError 10013`）。脚本会自动顺延端口；也可以手动指定：
+
+```bash
+python tools/shot_viewer.py --port 18080
+```
+
+</details>
+
+<details>
+<summary><b>终端里中文乱码</b></summary>
+
+Windows 控制台默认 GBK。脚本会尝试切 UTF-8，失败时自动把 ⚽▶ 等符号降级成 `[GOAL]` `>` `[PEN]`。实在乱码可以先执行：
+
+```bash
+chcp 65001
+```
+
+</details>
+
+---
+
+## 7. 附录：数据字段
+
+### 7.1 一次射门记录的结构
+
+| 字段 | 内容 |
 |---|---|
-| 进球 | `[GOAL] 进球！我方/对方  比分 x:y` |
-| 进球无效 | `X 进球无效：…`（含原因，如间接任意球未过第二人） |
-| 出界 | 界外球 / 角球 / 球门球，标注边线或底线出界、由哪方开出 |
-| 定位球重罚 | `↻ xx球重罚：…` |
-| 罚下 / 判罚 | `[PEN] 判罚：我方 robot2 站位违规 30s` + 裁判英文原句 |
-| 判罚结束 | `+ 判罚结束：robot2 回到场上` |
-| 比赛停滞 | `⚠ 比赛停滞：长时间无机器人触球（裁判坠球重新开始）` |
-| 开始 / 结束 | `> 比赛开始` / `# 比赛结束  最终比分` |
+| `meta` | 编号、射门机器人 id、力度来源、起止时刻、时长、帧数 |
+| `pre` | **踢球指令下发瞬间**：球位置、射门者位姿与离球距离、双方站位、比分、策略阶段、裁判状态 |
+| `kick_cmds` | 逐条踢球指令：场地系方向、机体系方向、力度、球在机体系坐标、瞄准点、力度来源（连续重复已去重） |
+| `frames` | **逐帧快照**（含射门前 45 帧预录）：球 `x/y/vx/vy/spd`；我方每台 `x/y/朝向/速度/角速度/是否踢球/动作标签/离球距离/受罚/倒地/模式`；对方每台位置；比分、阶段、角色 |
+| `result` | 最高球速、总位移、朝球门净位移、最接近门线距离、是否越线、比分变化 |
 
-`ball_touch`、`state_changed` 这类高频噪声事件会被自动过滤（一场比赛约过滤 450+ 条）。
+> `pre` 与 `frames` 是**不同时刻**：`pre` 是指令下发瞬间，`frames[0]` 是预录起点（早约 1.5 s）。看站位请用 `frames` 里 `k=1` 上升沿那一帧，轨迹图已按此规则绘制。
 
-## 实现要点
+### 7.2 记录开关（`src/param.py`）
 
-- **比分/状态**：轮询容器内 `GET /status`（38383 只在容器内监听，走 `docker exec curl`）。
-- **事件流**：记录 `events.jsonl` 的起始行号，之后只 `tail -n +<行号+1>` 读新增行。
-- **时间戳**：用事件自带的 `timing.timeRemaining`；**不能用 `simTime`**——那是仿真累计
-  时钟，多场比赛后已经是几千秒，直接相减会全部显示 `[00:00]`。
-- **中文符号兼容**：Windows 控制台是 GBK，无法编码 ⚽▶🟨 这类字符，会直接
-  `UnicodeEncodeError` 把监测循环打崩。脚本会先尝试切 UTF-8，失败则自动降级为
-  `[GOAL]`、`>`、`[PEN]` 等 ASCII 替代。
-- **去重**：`global_game_stuck` 与紧随其后的 `dropped_ball` 是同一事件的两半，
-  只报一次；因犯规导致的重罚由 `penalty` 事件说明，不再重复打印。
+| 参数 | 默认 | 作用 |
+|---|---|---|
+| `SHOT_RECORD_ENABLED` | `True` | 总开关，关掉后零开销 |
+| `SHOT_RECORD_DIR` | `""` | 输出目录，留空自动挑选 |
+| `SHOT_RECORD_PREROLL_FRAMES` | `45` | 射门前预录帧数（约 1.5 s） |
+| `SHOT_RECORD_POSTROLL_FRAMES` | `60` | 结束后跟录帧数（约 2 s） |
+| `SHOT_RECORD_MAX_FRAMES` | `900` | 单次最多帧数，防异常增长 |
+| `SHOT_RECORD_MAX_MB` | `64` | 单文件上限，超限自动滚动 |
+| `SHOT_RECORD_SUMMARY_LOG` | `True` | 每次射门在 Studio 日志打一行摘要 |
 
-# References
-[BoosterOS Developer API Document](https://booster.feishu.cn/wiki/Fjj9wJS4OivUSaksW2HctpVonTh)
-[Booster Agent Developer Guide](https://itq6ucn0mk.feishu.cn/wiki/J0FywI2CdinfU0kKLKycNiqfnwc?from=from_copylink)
+---
+
+## 8. 版本管理
+
+```bash
+git status                    # 看哪些文件被改过
+git diff                      # 看具体改动
+git add -A && git commit -m "说明这次改了什么"
+git tag 赛前-v1               # 可选：给当前版本打标签
+```
+
+回退单文件：`git checkout -- 文件`
+回退一个版本：`git reset --hard HEAD~1`
+试新战术：`git switch -c 试三前锋`，不满意 `git switch main` 回来。
+
+`build/`、`__pycache__/`、`shots_log/`、`shot_plots/` 已加入 `.gitignore`。
+
+---
+
+## 参考文档
+
+- [BoosterOS 开发者 API 文档](https://booster.feishu.cn/wiki/Fjj9wJS4OivUSaksW2HctpVonTh)
+- [Booster Agent 开发指南](https://itq6ucn0mk.feishu.cn/wiki/J0FywI2CdinfU0kKLKycNiqfnwc?from=from_copylink)
+- `booster match runner/booster-internals.md` — 仿真环境内部路径、API、坑位（本地）
