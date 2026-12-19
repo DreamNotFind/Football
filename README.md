@@ -140,6 +140,9 @@ python tools/test_shot_recorder.py
 `tools/headless_match.py` 可以在**不打开任何可视化窗口**的情况下跑完整一场 3v3 比赛，
 适合批量跑数据、长时间调参、服务器上跑。
 
+> ⚠️ 在终端里必须敲 `python tools/headless_match.py`。只输入 `tools/headless_match.py`
+> 会用编辑器把这个文件**打开**，不会执行它。
+
 ## 它为什么是"无头"
 
 Booster 的 `football3v3_runner/run.py` 本身只跑**物理仿真 + 两个 agent 沙箱**，
@@ -212,6 +215,80 @@ python tools/headless_match.py --keep-runner
 | **绝不能 `pkill -f football3v3`** | 容器里跑着**同名**的仿真主进程，`-f` 会匹配到它并 SIGKILL，Studio 立刻报 `Simulator process terminated by SIGKILL (exit code 137)`、虚拟机器人直接死掉。这个坑已经踩过并修掉 |
 | 手动 `docker start` 会被停 | 脚本检测到容器未运行就提示去 Studio 启动，不硬试 |
 | 容器重建后栈丢失 | `--check` 会明确报「找不到 run.py，请点一次运行按钮」 |
+
+# 实时监测比赛（看比分 / 进球 / 出界 / 犯规）
+
+`tools/watch_match.py` 在终端里实时显示比赛：底部是滚动的状态栏（比分、剩余时间、
+比赛状态、当前定位球），上方按时间顺序追加关键事件：
+
+```
+监测中：容器 flotk-k1  事件日志 .../events.jsonl
+从第 552 行开始监听事件；按 Ctrl+C 退出
+------------------------------------------------------------------------------
+[10:00] > 比赛开始  0:0
+[09:00] - 界外球：由 对方 开出
+[08:32] [GOAL] 进球！对方  比分 0:1  (球越过球门线)
+[07:00] [PEN] 判罚：对方 robot6  站位违规 30s  防守方干扰定位球
+       \ Defender away:3 touched the ball before the kicking side...
+[06:10] [GOAL] 进球！我方  比分 1:1  (球越过球门线)
+[03:47] < 界外球重罚：对方  -  定位球出界，重罚  比分 1:1
+[02:47] X 进球无效：对方  -  间接任意球未经过第二人触球  比分 1:1
+[01:37] - 角球：由 我方 开出
+[00:02] # 比赛结束  最终比分 1:1  (operator_finish)
+```
+
+底部状态栏每秒刷新（覆盖重写，不会刷屏）：
+
+```
+比分 2:1  |  剩余 06:12  |  进行中  |  角球  |  (我方开)  |  倒计时 41s
+```
+
+## 用法
+
+```bash
+# 只看不跑：比赛已经由 Studio 或 headless_match.py 跑起来时，附加一个监视器
+python tools/watch_match.py
+
+# 一边开赛一边监测（推荐，等价于 headless_match.py + 监视器）
+python tools/watch_match.py --run
+
+# 指定双方 / 容器 / 刷新间隔 / 安全阀
+python tools/watch_match.py --run --max-seconds 600 --interval 2
+python tools/watch_match.py --run --teams com.example.test1 com.booster.default3v3ai
+python tools/watch_match.py --container flotk-k1
+
+# 回放历史比赛（从 events.jsonl 第 1 行开始）
+python tools/watch_match.py --from-start --interval 0.05
+```
+
+`--run` 模式下 Ctrl+C 会先 `POST /match/end` 再清理 runner，不会弄坏仿真容器。
+
+## 显示哪些事件
+
+| 事件 | 显示 |
+|---|---|
+| 进球 | `[GOAL] 进球！我方/对方  比分 x:y` |
+| 进球无效 | `X 进球无效：…`（含原因，如间接任意球未过第二人） |
+| 出界 | 界外球 / 角球 / 球门球，标注边线或底线出界、由哪方开出 |
+| 定位球重罚 | `↻ xx球重罚：…` |
+| 罚下 / 判罚 | `[PEN] 判罚：我方 robot2 站位违规 30s` + 裁判英文原句 |
+| 判罚结束 | `+ 判罚结束：robot2 回到场上` |
+| 比赛停滞 | `⚠ 比赛停滞：长时间无机器人触球（裁判坠球重新开始）` |
+| 开始 / 结束 | `> 比赛开始` / `# 比赛结束  最终比分` |
+
+`ball_touch`、`state_changed` 这类高频噪声事件会被自动过滤（一场比赛约过滤 450+ 条）。
+
+## 实现要点
+
+- **比分/状态**：轮询容器内 `GET /status`（38383 只在容器内监听，走 `docker exec curl`）。
+- **事件流**：记录 `events.jsonl` 的起始行号，之后只 `tail -n +<行号+1>` 读新增行。
+- **时间戳**：用事件自带的 `timing.timeRemaining`；**不能用 `simTime`**——那是仿真累计
+  时钟，多场比赛后已经是几千秒，直接相减会全部显示 `[00:00]`。
+- **中文符号兼容**：Windows 控制台是 GBK，无法编码 ⚽▶🟨 这类字符，会直接
+  `UnicodeEncodeError` 把监测循环打崩。脚本会先尝试切 UTF-8，失败则自动降级为
+  `[GOAL]`、`>`、`[PEN]` 等 ASCII 替代。
+- **去重**：`global_game_stuck` 与紧随其后的 `dropped_ball` 是同一事件的两半，
+  只报一次；因犯规导致的重罚由 `penalty` 事件说明，不再重复打印。
 
 # References
 [BoosterOS Developer API Document](https://booster.feishu.cn/wiki/Fjj9wJS4OivUSaksW2HctpVonTh)
