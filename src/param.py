@@ -132,6 +132,15 @@ SHOT_RECORD_MAX_MB = 64
 # 每次射门结束时向日志输出一行摘要，便于用 Studio 日志快速定位。
 SHOT_RECORD_SUMMARY_LOG = True
 
+# 会话结束时用逐帧球轨迹确认“确实完成了射门”的阈值；不满足的会话直接丢弃，
+# 不写入 shots.jsonl（避免踢球任务空转、只轻碰/带球、或记录重叠产生幽灵记录）。
+# 判定：本机在击球前贴近球，球速相对上一帧突增，且随后窗口内峰值达到下限。
+SHOT_RECORD_SHOT_CONTACT_M = 0.75       # 击球前踢球者离球的最大距离 (m)
+SHOT_RECORD_SHOT_MIN_SPEED_MPS = 1.5    # 击球后球速至少达到该值 (m/s)
+SHOT_RECORD_SHOT_MIN_ACCEL_MPS2 = 1.0   # 击球帧相对上一帧的最小提速 (m/s)
+SHOT_RECORD_SHOT_MIN_PEAK_MPS = 2.0     # 击球后峰值球速下限，排除轻碰/拨球 (m/s)
+SHOT_RECORD_SHOT_PEAK_WINDOW_S = 0.9    # 统计峰值球速的时间窗 (s)
+
 
 # ======================================================================
 # 常规对攻阶段 Normal-phase strategy

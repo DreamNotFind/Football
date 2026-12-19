@@ -256,6 +256,175 @@ THEMES = {
 }
 
 
+#: 射门瞬间（出脚）识别的经验阈值
+SHOT_CONTACT_DIST_M = 0.75        # 出脚前机器人离球的最大距离（球半径 + 肢体裕量）
+SHOT_LAUNCH_SPEED_MIN = 1.5       # 出脚后球速至少达到该值（m/s）才视为击球
+SHOT_LAUNCH_ACCEL_MIN = 1.0       # 击球帧相对上一帧的最小提速（m/s）
+SHOT_FLIGHT_PEAK_WINDOW_S = 0.9   # 统计后续飞行峰值球速的时间窗（秒）
+SHOT_KICKER_PEAK_RATIO = 0.5      # 记录射门者的击球峰值达到全局该比例才优先采用
+
+
+def _ball_transition_speed(frames: list, i: int) -> float | None:
+    """第 i-1 帧到第 i 帧的球速（m/s）；数据缺失或时间差无效时返回 None。"""
+    if i <= 0 or i >= len(frames):
+        return None
+    a = frames[i - 1].get("ball") or {}
+    b = frames[i].get("ball") or {}
+    if a.get("x") is None or a.get("y") is None \
+            or b.get("x") is None or b.get("y") is None:
+        return None
+    ta, tb = frames[i - 1].get("t"), frames[i].get("t")
+    if ta is None or tb is None:
+        return None
+    dt = float(tb) - float(ta)
+    if dt <= 1e-6:
+        return None
+    return math.hypot(float(b["x"]) - float(a["x"]),
+                      float(b["y"]) - float(a["y"])) / dt
+
+
+def _nearest_our_robot(frames: list, idx: int):
+    """返回该帧离球最近的我方机器人 ``(id, 距离)``；没有位置时返回 None。"""
+    fr = frames[idx]
+    ball = fr.get("ball") or {}
+    bx, by = ball.get("x"), ball.get("y")
+    if bx is None or by is None:
+        return None
+    best = None
+    for o in fr.get("ours", []) or []:
+        ox, oy = o.get("x"), o.get("y")
+        if ox is None or oy is None:
+            continue
+        d = math.hypot(ox - bx, oy - by)
+        if best is None or d < best[1]:
+            best = (o.get("id"), d)
+    return best
+
+
+def _flight_peak_speed(frames: list, start_idx: int) -> float:
+    """触球后时间窗内球达到的峰值速度（m/s），用于区分真射门和带球轻碰。"""
+    t0 = frames[start_idx].get("t")
+    if t0 is None:
+        return 0.0
+    peak = 0.0
+    for j in range(start_idx + 1, len(frames)):
+        tj = frames[j].get("t")
+        if tj is None:
+            continue
+        if float(tj) - float(t0) > SHOT_FLIGHT_PEAK_WINDOW_S:
+            break
+        v = _ball_transition_speed(frames, j)
+        if v is not None and v > peak:
+            peak = v
+    return peak
+
+
+def find_shot_frame_index(frames: list, meta: dict | None = None) -> int:
+    """定位「射门瞬间」对应的帧下标：出脚前最后一帧（球仍在脚下）。
+
+    记录器以 ``Player.is_kicking`` 的上升沿作为会话起点，但那只是下发踢球
+    指令的时刻——机器人可能还在助跑、带球调整数秒，因此不能直接拿首个
+    ``k=True`` 的帧当作射门瞬间。这里改从逐帧球轨迹识别真正的出脚：
+
+    1. 候选击球帧：相邻两帧球速从低速突然加速（``>= 1.5 m/s`` 且提速
+       ``>= 1.0 m/s``），且击球前一刻有我方机器人贴近球（``<= 0.75 m``）；
+    2. 用击球后时间窗内的峰值球速打分，过滤带球过程中的轻碰、拨球；
+    3. 优先采用记录射门者本人的击球；若其峰值明显偏弱（如记录重叠），
+       回退到全体候选；
+    4. 同一段飞行中取最早的那次击球，返回其前一帧（球未离脚、球员站位的
+       瞬间），保证「出脚」标记、球员位置和轨迹起点对齐。
+    """
+    meta = meta or {}
+    n = len(frames)
+    if n == 0:
+        return 0
+
+    candidates = []
+    for i in range(1, n):
+        v = _ball_transition_speed(frames, i)
+        if v is None or v < SHOT_LAUNCH_SPEED_MIN:
+            continue
+        v_prev = _ball_transition_speed(frames, i - 1) or 0.0
+        if v - v_prev < SHOT_LAUNCH_ACCEL_MIN:
+            continue
+        nearest = _nearest_our_robot(frames, i - 1)
+        if nearest is None or nearest[1] > SHOT_CONTACT_DIST_M:
+            continue
+        candidates.append({
+            "frame": i - 1,
+            "speed": v,
+            "robot": nearest[0],
+            "peak": _flight_peak_speed(frames, i - 1),
+        })
+
+    if not candidates:
+        # 兜底：识别不到击球瞬间时退回旧逻辑（首个踢球状态帧 / 最接近 start_t）
+        for i, fr in enumerate(frames):
+            if any(o.get("k") for o in fr.get("ours", []) or []):
+                return i
+        if meta.get("start_t") is not None:
+            cand = [(abs((fr.get("t") or 0) - meta["start_t"]), i)
+                    for i, fr in enumerate(frames) if fr.get("t") is not None]
+            if cand:
+                return min(cand)[1]
+        return 0
+
+    overall_peak = max(c["peak"] for c in candidates)
+    kicker_cands = [c for c in candidates if c["robot"] == meta.get("kicker")]
+    if kicker_cands and max(c["peak"] for c in kicker_cands) >= \
+            SHOT_KICKER_PEAK_RATIO * overall_peak:
+        pool = kicker_cands
+    else:
+        pool = candidates
+
+    best_peak = max(c["peak"] for c in pool)
+    tied = [c for c in pool if c["peak"] >= 0.95 * best_peak]
+    best_speed = max(c["speed"] for c in tied)
+    tied = [c for c in tied if c["speed"] >= 0.5 * best_speed]
+    return min(tied, key=lambda c: c["frame"])["frame"]
+
+
+def shot_snapshot(frames: list, meta: dict | None = None) -> dict:
+    """返回射门瞬间（出脚前最后一帧）的球与双方机器人位置快照。
+
+    字段结构与记录里的 ``pre`` 类似，但取自真正的击球时刻，而不是会话起点
+    （下发踢球指令的瞬间）。供详情页展示和核对。
+    """
+    meta = meta or {}
+    idx = find_shot_frame_index(frames, meta)
+    fr = frames[idx] if frames else {}
+    ball = fr.get("ball") or {}
+    ball_xy = None
+    if ball.get("x") is not None and ball.get("y") is not None:
+        ball_xy = {"x": ball.get("x"), "y": ball.get("y")}
+
+    def _robot(o, keys):
+        return {k: o.get(k) for k in keys if o.get(k) is not None}
+
+    ours = [_robot(o, ("id", "x", "y", "th", "a"))
+            for o in fr.get("ours", []) or [] if o.get("x") is not None]
+    opps = [_robot(o, ("id", "x", "y", "th"))
+            for o in fr.get("opps", []) or [] if o.get("x") is not None]
+
+    kicker = meta.get("kicker")
+    kicker_pose = None
+    for o in ours:
+        if o.get("id") == kicker and ball_xy is not None:
+            kicker_pose = dict(o)
+            kicker_pose["db"] = round(
+                math.hypot(o["x"] - ball_xy["x"], o["y"] - ball_xy["y"]), 4)
+            break
+
+    return {
+        "frame": idx,
+        "t": fr.get("t"),
+        "ball": ball_xy,
+        "pose": kicker_pose,
+        "ours": ours,
+        "opps": opps,
+    }
+
+
 def build_trajectory_svg(rec: dict, theme: str = "light") -> str:
     """把一条射门记录渲染成球场俯视轨迹图 SVG 字符串。
 
@@ -304,21 +473,11 @@ def build_trajectory_svg(rec: dict, theme: str = "light") -> str:
         f'stroke="{c["opp_goal"]}" stroke-width="6" stroke-linecap="round"/>',
     ]
 
-    # ---- 定位「出脚那一帧」 ----
-    # 站位必须与轨迹起点同一时刻，否则看起来"人球对不上"。
-    # 优先取踢球状态(k)的上升沿；没有就取最接近 meta.start_t 的帧；再不行取首帧。
-    kick_idx = None
-    for i, fr in enumerate(frames):
-        if any(o.get("k") for o in fr.get("ours", [])):
-            kick_idx = i
-            break
-    if kick_idx is None and meta.get("start_t") is not None:
-        cand = [(i, abs((fr.get("t") or 0) - meta["start_t"]))
-                for i, fr in enumerate(frames) if fr.get("t") is not None]
-        if cand:
-            kick_idx = min(cand, key=lambda x: x[1])[0]
-    if kick_idx is None:
-        kick_idx = 0
+    # ---- 定位「射门瞬间」：真正出脚前的那一帧 ----
+    # 会话起点只是下发踢球指令的时刻，机器人可能还在跑位/调整，不能直接用
+    # 首个踢球状态帧；必须按球轨迹找出脚瞬间，站位、出脚标记和轨迹分段才
+    # 与球真正离脚的时刻一致。
+    kick_idx = find_shot_frame_index(frames, meta)
     kick_frame = frames[kick_idx] if frames else {}
 
     # ---- 球轨迹：出脚前（助跑/来球）浅灰细线，出脚后按速度着色 ----

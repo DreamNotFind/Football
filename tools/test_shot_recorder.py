@@ -4,7 +4,9 @@
     python tools/test_shot_recorder.py
 
 会模拟 3 台机器人跑 120 帧，其中 1 号机器人有两次踢球动作（中间短暂释放），
-然后检查 shots.jsonl 是否写出、字段是否齐全、逐帧速度/朝向是否计算正确。
+两次都伴随真实的球速突增；2 号机器人有一段“空踢”状态但从未触球，用于验证
+没有真正射门的会话不会被写入 shots.jsonl。然后检查记录字段是否齐全、逐帧
+速度/朝向是否计算正确。
 """
 
 from __future__ import annotations
@@ -77,21 +79,35 @@ def main() -> int:
     store = types.SimpleNamespace(normal_attacker=1, kickoff_taker=None)
 
     ball_x, ball_y = 0.0, 0.0
-    prev = ball_x
     for frame in range(120):
-        # Frames 20-60: player 1 kicks; 61-70 released; 71-110 kicks again.
+        # 球员 1：20-60 踢球，61-70 释放，71-110 再次踢球。
         kicking = 20 <= frame < 60 or 71 <= frame < 110
         if kicking:
             players[0].kick(frame / 30.0, 0.0, 7.0)
         else:
             players[0]._kicking = False
-        # Ball drifts toward +x while kicking.
-        if kicking:
-            ball_x += 0.06
-        prev = ball_x
+        # 球员 2：80-100 也处于踢球状态，但一直远离球（没有真正射门）。
+        ghost_kicking = 80 <= frame < 100
+        if ghost_kicking:
+            players[1].kick(frame / 30.0, 0.0, 7.0)
+        else:
+            players[1]._kicking = False
+        # 球轨迹：静止 -> 第 22 帧击球（球速 0 -> 6 m/s）-> 复位静止
+        # -> 第 75 帧再次击球（球速 0 -> 6 m/s）。
+        if 22 <= frame <= 60:
+            ball_x = 0.2 + 0.2 * (frame - 22)
+        elif 61 <= frame < 75:
+            ball_x = 0.5
+        elif frame >= 75:
+            ball_x = 0.7 + 0.2 * (frame - 75)
+        else:
+            ball_x = 0.0
         ctx = build_context(frame, ball_x, ball_y)
         for p in players:
             p.pose = Pose2D(x=p.pose.x + 0.02, y=p.pose.y, theta=p.pose.theta + 0.01)
+            if p.id == 2:
+                # 幽灵会话球员待在远处，球速突增不应算到它头上
+                p.pose = Pose2D(x=-2.0 + 0.01 * frame, y=3.5, theta=0.0)
             p.context = ctx
         ctx.teammates = {p.id: RobotState(player_id=p.id, pose=p.pose)
                          for p in players}
@@ -118,6 +134,8 @@ def main() -> int:
               f"to_goal={r['toward_goal']} crossed={r['crossed_goal_line']}")
 
     assert len(shots) == 2, f"应记录 2 次射门，实际 {len(shots)}"
+    assert all(s["meta"]["kicker"] == 1 for s in shots), \
+        "没有真正射门的空踢会话不应被保存"
     first, second = shots
     # 第一次射门应包含预录帧（20 帧前就开始录）。
     assert first["meta"]["frames"] > 40, "第一次射门帧数异常少"

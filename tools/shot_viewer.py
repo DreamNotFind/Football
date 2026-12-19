@@ -98,6 +98,7 @@ class ShotIndex:
                     continue
                 result = obj.get("result") or {}
                 pre = obj.get("pre") or {}
+                frames = obj.get("frames") or []
                 entry = {
                     "id": sid,
                     "offset": start,
@@ -115,6 +116,8 @@ class ShotIndex:
                         "ours": pre.get("ours"),
                         "opps": pre.get("opps"),
                     },
+                    # 射门瞬间（真正出脚时）的球与球员位置，按球轨迹识别
+                    "shot": az.shot_snapshot(frames, meta),
                 }
                 entries.append(entry)
                 by_id[sid] = entry
@@ -167,6 +170,7 @@ class ShotIndex:
             "meta": entry["meta"],
             "result": entry["result"],
             "pre": entry["pre"],
+            "shot": entry.get("shot"),
         }
 
     def load_full(self, sid: int) -> dict | None:
@@ -559,7 +563,27 @@ PAGE_HTML = r"""<!DOCTYPE html>
 <div class="toast" id="toast"></div>
 
 <script>
-const state = { page: 1, size: 10, only: 'all', pages: 1, current: null };
+// 列表状态从地址栏恢复，翻页/筛选时再用 replaceState 写回，
+// 这样从详情页「返回列表」或浏览器后退都能回到原来那一页。
+const ALLOWED_SIZES = [10, 20, 50];
+const _qs = new URLSearchParams(location.search);
+const _qPage = parseInt(_qs.get('page'), 10);
+const _qSize = parseInt(_qs.get('size'), 10);
+const _qOnly = _qs.get('only');
+const state = {
+  page: (Number.isFinite(_qPage) && _qPage > 0) ? _qPage : 1,
+  size: ALLOWED_SIZES.includes(_qSize) ? _qSize : 10,
+  only: _qOnly === 'goal' ? 'goal' : 'all',
+  pages: 1, current: null,
+};
+
+function syncListUrl() {
+  const u = new URL(location.href);
+  u.searchParams.set('page', state.page);
+  u.searchParams.set('size', state.size);
+  u.searchParams.set('only', state.only);
+  history.replaceState(null, '', u.pathname + '?' + u.searchParams.toString());
+}
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, cls, html) => {
@@ -601,6 +625,7 @@ async function loadPage(page) {
   try {
     const data = await api(`/api/shots?page=${page}&size=${state.size}&only=${state.only}`);
     state.page = data.page; state.pages = data.pages;
+    syncListUrl();
     renderList(data);
     renderPager(data);
   } catch (e) {
@@ -636,8 +661,11 @@ function renderList(data) {
       <td class="num">${fmt(it.closest)} m</td>
       <td class="${it.is_goal ? 'goal-yes' : 'goal-no'}">${it.is_goal ? '✓ 进球' : '—'}</td>
       <td class="num">${it.score_delta ? JSON.stringify(it.score_delta) : '–'}</td>`;
-    // 点击整行直接跳到独立详情页（新页面，不是弹层）
-    tr.addEventListener('click', () => { location.href = `/shot/${it.id}`; });
+    // 点击整行跳到独立详情页；把当前列表 URL（含页码/筛选）带过去，供返回使用
+    tr.addEventListener('click', () => {
+      const back = location.pathname + location.search;
+      location.href = `/shot/${it.id}?back=${encodeURIComponent(back)}`;
+    });
     tb.appendChild(tr);
   }
   table.appendChild(tb);
@@ -690,6 +718,11 @@ async function loadDetailPage(id) {
 /* 单栏流式渲染：摘要卡片 → 射门瞬间 → 站位表（并排）→ 轨迹图 */
 function renderDetailInto(d, body) {
   const m = d.meta || {}, r = d.result || {}, pre = d.pre || {};
+  const shot = d.shot || {};
+  const snapBall = shot.ball || pre.ball;
+  const snapPose = shot.pose || pre.pose;
+  const snapOurs = (Array.isArray(shot.ours) && shot.ours.length) ? shot.ours : pre.ours;
+  const snapOpps = (Array.isArray(shot.opps) && shot.opps.length) ? shot.opps : pre.opps;
   const isGoal = r.crossed_goal_line;
 
   const cells = [
@@ -715,25 +748,26 @@ function renderDetailInto(d, body) {
   }
   html += '</div>';
 
-  if (pre.ball) {
-    let sub = `射门瞬间球在 (${fmt(pre.ball.x)}, ${fmt(pre.ball.y)})`;
-    if (pre.pose) sub += `，射门者离球 ${fmt(pre.pose.db)} m`;
+  if (snapBall) {
+    let sub = `射门瞬间球在 (${fmt(snapBall.x)}, ${fmt(snapBall.y)})`;
+    if (snapPose) sub += `，射门者离球 ${fmt(snapPose.db)} m`;
+    if (shot.t !== undefined && shot.t !== null) sub += `（t=${fmt(shot.t)}）`;
     if (pre.game) sub += `　·　裁判 ${pre.game.s || '–'} · 剩余 ${fmt(pre.game.left)}s`;
     html += `<div class="sub-line">${sub}</div>`;
   }
 
   html += '<div class="tables">';
-  if (Array.isArray(pre.ours) && pre.ours.length) {
+  if (Array.isArray(snapOurs) && snapOurs.length) {
     html += '<div><h3>我方站位</h3><table class="kv-table">';
-    for (const o of pre.ours) {
+    for (const o of snapOurs) {
       html += `<tr><td>#${o.id} ${o.a || ''}</td>`
            + `<td>x=${fmt(o.x)}, y=${fmt(o.y)}, 朝向 ${fmt(o.th)}</td></tr>`;
     }
     html += '</table></div>';
   }
-  if (Array.isArray(pre.opps) && pre.opps.length) {
+  if (Array.isArray(snapOpps) && snapOpps.length) {
     html += '<div><h3>对方站位</h3><table class="kv-table">';
-    for (const o of pre.opps) {
+    for (const o of snapOpps) {
       html += `<tr><td>#${o.id}</td>`
            + `<td>x=${fmt(o.x)}, y=${fmt(o.y)}, 朝向 ${fmt(o.th)}</td></tr>`;
     }
@@ -821,6 +855,10 @@ const DETAIL_ID = "__DETAIL_PAGE__";
     $('#listView').style.display = 'none';
     $('#detailView').style.display = 'block';
     $('#btnReload').style.display = 'none';
+    const back = new URLSearchParams(location.search).get('back');
+    const backLink = document.querySelector('.detail-bar a.btn');
+    // 只接受站内相对路径，避免开放重定向；没有 back 参数时保持默认的 /
+    if (back && back.startsWith('/') && !back.startsWith('//')) backLink.href = back;
     await loadInfo();
     await loadDetailPage(parseInt(DETAIL_ID, 10));
     return;
@@ -833,7 +871,7 @@ const DETAIL_ID = "__DETAIL_PAGE__";
       const r = await api('/api/reload', { method: 'POST' });
       toast(`已重新加载，共 ${r.total} 次射门`);
       await loadInfo();
-      loadPage(1);
+      loadPage(state.page);
     } catch (e) { toast('重新加载失败：' + e.message); }
   });
   $('#segOnly').addEventListener('click', (e) => {
@@ -847,13 +885,16 @@ const DETAIL_ID = "__DETAIL_PAGE__";
     state.size = parseInt(e.target.value, 10);
     loadPage(1);
   });
-  // 详情页浏览器后退回来时恢复列表
+  // 从详情页浏览器后退回来时，优先保留 bfcache 里的当前页；只刷新顶部统计，
+  // 不 reload，避免把列表重置回第一页
   window.addEventListener('pageshow', (ev) => {
-    if (ev.persisted) location.reload();
+    if (ev.persisted) loadInfo();
   });
 
+  for (const x of $('#segOnly').children) x.classList.toggle('on', x.dataset.only === state.only);
+  $('#selSize').value = String(state.size);
   await loadInfo();
-  await loadPage(1);
+  await loadPage(state.page);
 })();
 </script>
 </body>

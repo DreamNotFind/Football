@@ -14,6 +14,10 @@
 ``SHOT_RECORD_POSTROLL_FRAMES`` 帧观察球飞出后的轨迹。起点之前还会补录
 ``SHOT_RECORD_PREROLL_FRAMES`` 帧，因此能还原助跑、站位和瞄准过程。
 
+会话结束时还会用逐帧球轨迹校验该球员是否**真的完成了射门**：击球前踢球者
+贴近球、球速突增、随后峰值球速达到下限。没有真正射门（踢球任务空转、只
+轻碰/带球，或会话被其他球员的射门重叠）的会话直接丢弃，不写入文件。
+
 输出
 ----
 ``<目录>/shots.jsonl``，一行一个 JSON：
@@ -58,6 +62,11 @@ from ..param import (
     SHOT_RECORD_MAX_MB,
     SHOT_RECORD_POSTROLL_FRAMES,
     SHOT_RECORD_PREROLL_FRAMES,
+    SHOT_RECORD_SHOT_CONTACT_M,
+    SHOT_RECORD_SHOT_MIN_ACCEL_MPS2,
+    SHOT_RECORD_SHOT_MIN_PEAK_MPS,
+    SHOT_RECORD_SHOT_MIN_SPEED_MPS,
+    SHOT_RECORD_SHOT_PEAK_WINDOW_S,
     SHOT_RECORD_SUMMARY_LOG,
 )
 
@@ -399,6 +408,7 @@ class ShotRecorder:
             "phase": frame.get("ph"),
             "game": frame.get("g"),
         }
+        frames = list(self._preroll)
         session = {
             "id": self._next_id(),
             "kicker": player.id,
@@ -408,7 +418,9 @@ class ShotRecorder:
             "ending": None,
             "pre": pre,
             "cmds": [],
-            "frames": list(self._preroll),
+            "frames": frames,
+            # 当前帧（上升沿）在 frames 中的下标；之前的是预录帧，不算本次射门
+            "start_idx": max(0, len(frames) - 1),
             "last_cmd": None,
             "score0": frame.get("score"),
         }
@@ -461,6 +473,18 @@ class ShotRecorder:
 
     def _finalize(self, session: dict, reason: str = "released") -> None:
         try:
+            real = self._has_real_shot(session)
+        except Exception as exc:
+            _log.debug("[shot_recorder] shot check failed: %s", exc)
+            real = False
+        if not real:
+            # 会话结束但该球员没有真正完成射门（空转/轻碰/被重叠覆盖），不保存。
+            if SHOT_RECORD_SUMMARY_LOG:
+                _log.info("[shot_recorder] skip #%d kicker=%s kind=%s reason=%s "
+                          "(no actual shot)", session.get("id"),
+                          session.get("kicker"), session.get("kind"), reason)
+            return
+        try:
             record = self._build_record(session, reason)
         except Exception as exc:
             _log.debug("[shot_recorder] finalize failed: %s", exc)
@@ -480,6 +504,91 @@ class ShotRecorder:
                 r.get("toward_goal"), r.get("crossed_goal_line"),
                 r.get("score_delta"),
             )
+
+    # ------------------------------------------------------------------
+    # Real-shot validation
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _ball_speed_between(frames: list, i: int) -> float | None:
+        """第 i-1 帧到第 i 帧的球速 (m/s)。缺数据/时间差无效返回 None。"""
+        if i <= 0 or i >= len(frames):
+            return None
+        a = frames[i - 1].get("ball") or {}
+        b = frames[i].get("ball") or {}
+        if a.get("x") is None or a.get("y") is None \
+                or b.get("x") is None or b.get("y") is None:
+            return None
+        ta, tb = frames[i - 1].get("t"), frames[i].get("t")
+        if ta is None or tb is None:
+            return None
+        dt = float(tb) - float(ta)
+        if dt <= 1e-6:
+            return None
+        return math.hypot(float(b["x"]) - float(a["x"]),
+                          float(b["y"]) - float(a["y"])) / dt
+
+    @staticmethod
+    def _kicker_ball_dist(frame: dict, kicker) -> float | None:
+        """该帧里踢球者（记录会话所属球员）离球的距离。"""
+        ball = frame.get("ball") or {}
+        bx, by = ball.get("x"), ball.get("y")
+        if bx is None or by is None:
+            return None
+        for o in frame.get("ours", []) or []:
+            if o.get("id") != kicker:
+                continue
+            ox, oy = o.get("x"), o.get("y")
+            if ox is None or oy is None:
+                return None
+            return math.hypot(float(ox) - float(bx), float(oy) - float(by))
+        return None
+
+    @classmethod
+    def _flight_peak_speed(cls, frames: list, start_idx: int) -> float:
+        """触球后时间窗内球达到的峰值速度 (m/s)，用于区分射门和轻碰。"""
+        t0 = frames[start_idx].get("t")
+        if t0 is None:
+            return 0.0
+        peak = 0.0
+        for j in range(start_idx + 1, len(frames)):
+            tj = frames[j].get("t")
+            if tj is None:
+                continue
+            if float(tj) - float(t0) > SHOT_RECORD_SHOT_PEAK_WINDOW_S:
+                break
+            v = cls._ball_speed_between(frames, j)
+            if v is not None and v > peak:
+                peak = v
+        return peak
+
+    @classmethod
+    def _has_real_shot(cls, session: dict) -> bool:
+        """会话内该球员是否真的完成了一次有效射门。
+
+        只看会话开始帧及之后的球轨迹（``start_idx`` 之前的预录帧不算），
+        要求：球速从慢突然加快、击球前该球员贴近球、后续峰值球速达标。
+        这样只轻碰/带球或从未触球的会话会被丢弃。
+        """
+        frames = session.get("frames") or []
+        if len(frames) < 2:
+            return False
+        kicker = session.get("kicker")
+        start_idx = int(session.get("start_idx") or 0)
+        for i in range(max(1, start_idx), len(frames)):
+            v = cls._ball_speed_between(frames, i)
+            if v is None or v < SHOT_RECORD_SHOT_MIN_SPEED_MPS:
+                continue
+            v_prev = cls._ball_speed_between(frames, i - 1) or 0.0
+            if v - v_prev < SHOT_RECORD_SHOT_MIN_ACCEL_MPS2:
+                continue
+            dist = cls._kicker_ball_dist(frames[i - 1], kicker)
+            if dist is None or dist > SHOT_RECORD_SHOT_CONTACT_M:
+                continue
+            if cls._flight_peak_speed(frames, i - 1) < SHOT_RECORD_SHOT_MIN_PEAK_MPS:
+                continue
+            return True
+        return False
 
     def _build_record(self, session: dict, reason: str) -> dict:
         frames = session["frames"]
