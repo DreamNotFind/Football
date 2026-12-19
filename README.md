@@ -166,7 +166,7 @@ python tools/shot_viewer.py --port 9000 --no-browser
 | **只看进球** | 一键切到进球射门（按 `crossed_goal_line` 过滤），用于快速复盘得分 |
 | **摘要列** | 编号、球员、力度来源、时长、帧数、最高球速、总位移、朝球门净位移、距门线、是否进球、比分变化 |
 | **点开详情** | 右侧抽屉：指标卡片（朝球门净位移为负、距门线 >2 m 会标红）+ 射门瞬间球/球员位置 + 我方站位 |
-| **生成轨迹图** | 详情里点「生成轨迹图」，即时渲染球场俯视图并内联显示（浅色主题、球轨迹按速度渐变着色） |
+| **生成轨迹图** | 详情里点「生成轨迹图」，即时渲染球场俯视图并内联显示（浅色主题、球轨迹按速度渐变着色）。**同时自动保存一份到 `shot_plots/shot_<编号>_trajectory.svg`**，按钮旁会显示保存路径，旁边还有「下载 SVG」（浏览器另存）和「收起/展开」按钮 |
 | **重新加载** | 比赛进行中先 `sync`，再点右上角 ↻，新射门立刻出现 |
 
 配色是浅色系、主题绿（`#2d6a4f` → `#52b788`），左中右三栏信息层级清楚：
@@ -271,6 +271,25 @@ python tools/headless_match.py --keep-runner
 | **绝不能 `pkill -f football3v3`** | 容器里跑着**同名**的仿真主进程，`-f` 会匹配到它并 SIGKILL，Studio 立刻报 `Simulator process terminated by SIGKILL (exit code 137)`、虚拟机器人直接死掉。这个坑已经踩过并修掉 |
 | 手动 `docker start` 会被停 | 脚本检测到容器未运行就提示去 Studio 启动，不硬试 |
 | 容器重建后栈丢失 | `--check` 会明确报「找不到 run.py，请点一次运行按钮」 |
+
+## 关于 VmmemWSL 占用高
+
+无头跑完后如果发现 Windows 里 `VmmemWSL` 进程 CPU/内存很高，**不是无头脚本残留**：
+
+- `VmmemWSL` 是 **Docker Desktop 的 WSL2 虚拟机**，所有容器都跑在里面。
+- 占用主要来自 `flotk-k1` 容器里的 `booster-physics`（MuJoCo 物理仿真主进程，
+  约 1 核 + 1.5 GB）和配套的 `bs-ext-*` 感知/发布进程——这些**属于仿真容器本身**，
+  它一启动就以实时速率跑物理步进，与是否有比赛无关。
+
+确认无头脚本已清理干净（应该查不到 `run.py` / `supervisor.py` / `pyagent`）：
+
+```bash
+docker exec flotk-k1 ps -eo args | grep -E "run.py|supervisor|pyagent" | grep -v grep
+```
+
+想彻底降下来就**在 Studio 里停掉虚拟机器人容器**（或 `docker stop flotk-k1`，
+但下次用之前要回 Studio 重新启动）。脚本收尾时只会清掉 runner 和历史沙箱目录，
+不会去碰仿真容器本身。
 
 # 实时监测比赛（看比分 / 进球 / 出界 / 犯规）
 

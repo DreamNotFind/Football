@@ -240,6 +240,12 @@ def stop_runner(container: str) -> None:
         "rmdir /sys/fs/cgroup/3v3_runner/team_1 /sys/fs/cgroup/3v3_runner/team_2 "
         "2>/dev/null; true"
     ), timeout=10)
+    # 清掉历史遗留的沙箱目录（时间戳命名，如 20261219_193529_6220c041）。
+    # /run 是 tmpfs，崩溃/中断的旧沙箱会一直堆着，占内存也干扰新比赛。
+    exec_sh(container, (
+        "find /run/3v3_runner /run/football_team_runner -maxdepth 1 -mindepth 1 "
+        "-type d -name '20*' -exec rm -rf {} + 2>/dev/null; true"
+    ), timeout=15)
 
 
 def start_runner(container: str, runner_dir: str, teams: tuple[str, ...]) -> bool:

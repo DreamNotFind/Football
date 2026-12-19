@@ -267,8 +267,28 @@ class Handler(BaseHTTPRequestHandler):
             if rec is None:
                 self._json({"error": "not found"}, 404)
                 return
-            self._text(az.build_trajectory_svg(rec, theme="light"),
-                       "image/svg+xml; charset=utf-8")
+            svg = az.build_trajectory_svg(rec, theme="light")
+            # 生成的同时落盘一份到 shot_plots/，方便直接拿去做文档/汇报。
+            saved = None
+            try:
+                os.makedirs(az.PLOT_DIR, exist_ok=True)
+                saved = os.path.join(az.PLOT_DIR, f"shot_{sid}_trajectory.svg")
+                with open(saved, "w", encoding="utf-8") as fh:
+                    fh.write(svg)
+            except OSError:
+                saved = None
+            if qs.get("download", ["0"])[0] == "1":
+                body = svg.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header(
+                    "Content-Disposition",
+                    f'attachment; filename="shot_{sid}_trajectory.svg"')
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self._text(svg, "image/svg+xml; charset=utf-8")
             return
 
         if path == "/api/plots":
@@ -674,34 +694,52 @@ function renderDetail(d) {
 
   // 轨迹图
   html += `<h3>轨迹图</h3>
-    <div style="margin-bottom:10px;">
+    <div style="margin-bottom:10px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
       <button class="btn primary" id="btnGen">生成轨迹图</button>
-      <span class="muted" id="genHint" style="margin-left:10px;"></span>
+      <a class="btn" id="lnkDownload" style="display:none; text-decoration:none;">下载 SVG</a>
+      <button class="btn" id="btnToggleSvg" style="display:none;">收起</button>
+      <span class="muted" id="genHint"></span>
     </div>
     <div class="plot-box" id="plotBox">
-      <span class="muted">点击上方按钮生成</span>
+      <span class="muted">点击「生成轨迹图」渲染（同时自动保存到 shot_plots/）</span>
     </div>`;
 
   body.innerHTML = html;
-  $('#btnGen').addEventListener('click', () => generatePlot(m.id));
+  const genBtn = $('#btnGen');
+  genBtn.addEventListener('click', () => generatePlot(m.id));
 }
 
 async function generatePlot(id) {
   const box = $('#plotBox');
+  const genBtn = $('#btnGen');
+  const dl = $('#lnkDownload');
+  const toggle = $('#btnToggleSvg');
   const hint = $('#genHint');
-  const btn = $('#btnGen');
-  btn.disabled = true;
+
+  // 已生成则切换显示/隐藏，避免重复渲染
+  if (box.dataset.loaded === '1') {
+    const hidden = box.style.display === 'none';
+    box.style.display = hidden ? 'flex' : 'none';
+    toggle.textContent = hidden ? '收起' : '展开';
+    return;
+  }
+
+  genBtn.disabled = true;
   hint.textContent = '生成中…';
   box.innerHTML = '<span class="loading">渲染轨迹图…</span>';
   try {
     const svg = await api(`/api/plot/${id}`);
     box.innerHTML = svg;
-    hint.textContent = '已生成';
+    box.dataset.loaded = '1';
+    dl.href = `/api/plot/${id}?download=1`;
+    dl.style.display = 'inline-block';
+    toggle.style.display = 'inline-block';
+    hint.textContent = `已保存：shot_plots/shot_${id}_trajectory.svg`;
   } catch (e) {
     box.innerHTML = `<span class="muted">生成失败：${e.message}</span>`;
     hint.textContent = '';
   } finally {
-    btn.disabled = false;
+    genBtn.disabled = false;
   }
 }
 
