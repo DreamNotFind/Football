@@ -122,6 +122,7 @@ class SoccerSimAgent(SoccerAgentMixin, AgentBase):
         store.prev_phase = None       # Previous phase, used to detect transitions
         store.cur_phase = None
         store.kickoff_taker = None    # Locked taker ID, reselected for each kickoff
+        store.kickoff_receiver = None # Locked wing receiver ID for our kickoff pass
         store.normal_attacker = None
 
         # 射门数据记录：后台线程写 shots.jsonl，play() 内只做内存采样。
@@ -293,7 +294,7 @@ def _act_normal(context: Context, players: list[Player], store) -> None:
 
 
 def _act_our_kickoff(context: Context, players: list[Player], store) -> None:
-    """Lock the nearest kickoff taker, assign a guard, and leave others in support."""
+    """Pass from our kickoff toward the wing teammate; guard stays at home."""
     if not players:
         return
 
@@ -301,14 +302,12 @@ def _act_our_kickoff(context: Context, players: list[Player], store) -> None:
     if store.prev_phase != Phase.OUR_KICKOFF or store.kickoff_taker not in active_ids:
         # Select a new taker when entering the kickoff phase.
         store.kickoff_taker = _select_closest_attacker(context, players).id
+        store.kickoff_receiver = None
 
     attacker_id = store.kickoff_taker
     attacker = next((p for p in players if p.id == attacker_id), None)
     if attacker is None:
         return
-
-    attacker.action = "kickoff"
-    attacker.kick(0.1, KICK_POWER_OUR_KICKOFF)
 
     rest = [p for p in players if p is not attacker]
     if rest:
@@ -317,8 +316,32 @@ def _act_our_kickoff(context: Context, players: list[Player], store) -> None:
         guard.guard()
         rest = [p for p in rest if p is not guard]
 
+    # 边路接应者：READY 时站在边路站位点 (-0.5, circle_radius + 2) 的队友。
+    # 进入开球阶段后锁定人选，避免传球方向在帧间抖动。
+    receiver = next(
+        (p for p in rest if p.id == getattr(store, "kickoff_receiver", None)),
+        None,
+    )
+    if receiver is None and rest:
+        slot = (-0.5, context.field.circle_radius + 2.0)
+        receiver = min(rest, key=lambda p: _player_dist_to_position(p, slot))
+    store.kickoff_receiver = receiver.id if receiver is not None else None
+
+    ball = context.ball
+    if receiver is not None and ball is not None and receiver.pose is not None:
+        # 朝边路队友当前站位方向传球，并用单独的较小力度，避免把球传出边线。
+        attacker.action = "kickoff:pass"
+        attacker.kick(
+            angle_to(ball.x, ball.y, receiver.pose.x, receiver.pose.y),
+            KICK_POWER_OUR_KICKOFF_PASS,
+        )
+    else:
+        # 没有边路接应队友时退回原行为。
+        attacker.action = "kickoff"
+        attacker.kick(0.1, KICK_POWER_OUR_KICKOFF)
+
     for p in rest:
-        p.action = "stay"
+        p.action = "kickoff:receive" if p is receiver else "stay"
         p.stop()
 
 
