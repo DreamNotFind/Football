@@ -22,12 +22,26 @@ import os
 import sys
 import tempfile
 
-DEFAULT_DIRS = ["/tmp/soccer_shots",
-                os.path.join(tempfile.gettempdir(), "soccer_shots")]
+# 自动查找顺序：项目内 shots_log/（推荐放这里） > 容器内默认位置 > 系统临时目录
+_PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_DIRS = [
+    os.path.join(_PROJECT_DIR, "shots_log"),
+    "/tmp/soccer_shots",
+    os.path.join(tempfile.gettempdir(), "soccer_shots"),
+]
 
 
 def find_file(explicit: str | None) -> str:
+    """定位 shots.jsonl。显式给了路径就校验，否则按默认目录依次查找。
+
+    显式给了目录（而不是文件）时，自动拼接其中的 shots.jsonl。
+    """
     if explicit:
+        if os.path.isdir(explicit):
+            candidate = os.path.join(explicit, "shots.jsonl")
+            if os.path.isfile(candidate):
+                return candidate
+            raise SystemExit(f"目录里没有 shots.jsonl: {explicit}")
         if os.path.isfile(explicit):
             return explicit
         raise SystemExit(f"找不到文件: {explicit}")
@@ -35,8 +49,12 @@ def find_file(explicit: str | None) -> str:
         p = os.path.join(d, "shots.jsonl")
         if os.path.isfile(p):
             return p
-    raise SystemExit("没找到 shots.jsonl，请显式传入路径。可用目录: "
-                     + ", ".join(DEFAULT_DIRS))
+    raise SystemExit(
+        "没找到 shots.jsonl。可以：\n"
+        "  1) 不写路径，先把文件放到项目下的 shots_log/ 目录；或\n"
+        "  2) 显式指定：python tools/analyze_shots.py list 你的路径/shots.jsonl\n"
+        "已查找过的目录:\n  " + "\n  ".join(DEFAULT_DIRS)
+    )
 
 
 def iter_records(path: str):

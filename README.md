@@ -54,13 +54,20 @@ docker cp flotk-k1:/run/football_team_runner/team_1/data/var/log/booster_agent/s
 
 容器名可用 `docker ps -a` 查；team 2 的队伍换成 `team_2`。
 
-**3) 看数据**：
+**3) 看数据**（把 `shots.jsonl` 放在项目下的 `shots_log/` 目录里，命令就不用写路径）：
 
 ```bash
-python tools/analyze_shots.py list   shots.jsonl      # 每次射门摘要表
-python tools/analyze_shots.py detail 2 shots.jsonl    # 指定编号的完整数据 + 首帧预览
-python tools/analyze_shots.py csv    2 shots.jsonl    # 导出逐帧 CSV（38 列，可用 Excel 画）
-python tools/analyze_shots.py plot   2 shots.jsonl    # 直接生成球场俯视轨迹图 SVG
+python tools/analyze_shots.py list         # 每次射门摘要表
+python tools/analyze_shots.py detail 2     # 指定编号的完整数据 + 首帧预览
+python tools/analyze_shots.py csv    2     # 导出逐帧 CSV（38 列，可用 Excel 画）
+python tools/analyze_shots.py plot   2     # 直接生成球场俯视轨迹图 SVG
+```
+
+文件在别处时，把路径作为最后一个参数传进去（传目录或完整文件路径都可以）：
+
+```bash
+python tools/analyze_shots.py list D:\备份\shots.jsonl
+python tools/analyze_shots.py plot 2 D:\备份
 ```
 
 `plot` 生成 `shot_2_trajectory.svg`，浏览器双击就能看：绿底球场、球轨迹用颜色表示速度
