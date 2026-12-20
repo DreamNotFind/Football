@@ -25,3 +25,6 @@ Thumbs.db
 # ---- 比赛数据导出：运行时产物，不入库 ----
 shots_log/
 shot_plots/
+
+# ---- 个人文件 ----
+to-do_list.txt

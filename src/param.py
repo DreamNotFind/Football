@@ -21,7 +21,7 @@ import math
 
 # 力度标称范围（无量纲，SDK 风格 1~10，当前取 2~10）。
 # Player.kick() 会把 power 钳制到该区间；超范围可能让机器人摔倒。
-KICK_POWER_MIN = 2.0
+KICK_POWER_MIN = 1.0
 KICK_POWER_MAX = 10.0
 
 # 兜底射门力度：只有拿不到场地信息（context 为空）时才会用到，
@@ -232,23 +232,25 @@ KICKOFF_STAGE_M = 2.0          # 开球助跑站位距球距离 (m)
 KICKOFF_FRONT_MARGIN = 0.1     # 允许的"超前于球"的纵向误差 (m)
 KICKOFF_LATERAL_TOL = 0.35     # 允许的横向偏差 (m)
 
-# ---- 我方开球：边路接应前跑 + 提前量传球 ----
-# 开球窗口开始时先让接应队友前跑 KICKOFF_RECEIVER_LEAD_S 秒，主罚者再出脚传球。
+# ---- 我方开球：边路接应前跑 + 固定点传球 ----
+# 开球窗口开始时接应队友先跑的时间 (s)；0 表示进入开球阶段即出脚，不等待前跑。
 # 使用点：main._act_our_kickoff()。
-KICKOFF_RECEIVER_LEAD_S = 1.0  # 开球前接应队友先跑的时间 (s)
-# 开球前（球未出脚时）接应队友的固定前跑点：必须留在本方半场且中圈外（规则 P-02），
-# 这里取本方半场线内 0.45 m、中圈外约 0.6 m 处，避免被判开球前越界/进圈。
-KICKOFF_RECEIVER_STAGE = (-0.45, 2.05)
-# 出脚后接应队友的固定前插目标点（对方半场边路），提前量沿该点方向计算。
-KICKOFF_RECEIVER_TARGET = (2.0, 2.2)
+KICKOFF_RECEIVER_LEAD_S = 0.0
+# READY 阶段我方开球主罚者站位：比原中圈边缘站位更靠前（仍在本方半场）。
+# 使用点：main._act_ready() 的 players[0] 站位。
+KICKOFF_TAKER_READY_POS = (-0.8, 0.0)
+# READY 阶段我方开球边路接应者站位：在本方半场内且中圈外（距中心约 2.04 m），
+# 同时比主罚者更靠前，避免触发“持球者在最前方直接射门”。
+# 使用点：main._act_ready() 的 players[2] 站位、main._act_our_kickoff() 识别接应者。
+KICKOFF_RECEIVER_READY_POS = (-1.5, 2.0)
+# 开球前（球未出脚时）接应队友的固定前跑点（对方半场边路）。
+KICKOFF_RECEIVER_STAGE = (5.0, 2.05)
+# 开球传球的固定踢球目标点（不再按接应队友位置算提前量）。
+KICKOFF_RECEIVER_TARGET = (5.0, 2.2)
 # 接应目标/前跑点与场地边界的保留余量 (m)。
 KICKOFF_RECEIVER_FIELD_MARGIN_M = 0.4
-# 提前量估算：接应队友跑动速度 (m/s) 与预计球飞行时间 (s)，
-# 提前量 = 速度 × 飞行时间（不超过到固定目标点的剩余距离）。
-KICKOFF_RECEIVER_SPEED_MPS = 1.8
-KICKOFF_PASS_LEAD_S = 0.5
 # 开球传球的固定踢球力度（无量纲 power，经 Player.kick 钳制到 KICK_POWER_MIN/MAX）。
-KICKOFF_PASS_POWER = 4.5
+KICKOFF_PASS_POWER = 1.0
 
 # 开球点的判定半径：球心离开该距离才算"已开球"。
 # 当前策略未使用，预留给我方开球后放行射门的规则判断（m）。
