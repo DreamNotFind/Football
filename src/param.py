@@ -19,9 +19,9 @@ import math
 # 踢球力度 Kick power
 # ======================================================================
 
-# 力度标称范围（无量纲，SDK 风格 1~10，当前取 3~10）。
+# 力度标称范围（无量纲，SDK 风格 1~10，当前取 2~10）。
 # Player.kick() 会把 power 钳制到该区间；超范围可能让机器人摔倒。
-KICK_POWER_MIN = 3.0
+KICK_POWER_MIN = 2.0
 KICK_POWER_MAX = 10.0
 
 # 兜底射门力度：只有拿不到场地信息（context 为空）时才会用到，
@@ -37,11 +37,11 @@ KICK_POWER_OUR_KICKOFF = 5.0
 # 我方开球传给边路队友时的踢球力度。边路队友站在球侧前方，离边线只有约 1 m，
 # 力度过大会把球直接传出边线送给对方界外球，所以单独用较小力度（下限即 KICK_POWER_MIN）。
 # 使用点：main._act_our_kickoff() 的传球分支。
-KICK_POWER_OUR_KICKOFF_PASS = 3.0
+KICK_POWER_OUR_KICKOFF_PASS = 2.0
 # 我方开球传球方向：偏离中场线、朝对方半场一侧的角度（度）。
-# 0 表示沿中场线纯横向传给边路队友，90 表示朝对方球门方向；取 30 即斜向对方半场约 30°。
+# 0 表示沿中场线纯横向传给边路队友，90 表示朝对方球门方向；取 45 即斜向对方半场约 45°。
 # 使用点：main._act_our_kickoff()。
-KICKOFF_PASS_OFF_MIDLINE_DEG = 30.0
+KICKOFF_PASS_OFF_MIDLINE_DEG = 45.0
 
 # ---- 普通射门力度梯度：按球的纵向位置分档 ----
 # 分界为两侧大禁区线 edge = length/2 - penalty_area_length（ADULT 场为 4.0 m）：
