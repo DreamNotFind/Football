@@ -642,14 +642,18 @@ def _act_our_kickoff(context: Context, players: list[Player], store) -> None:
         guard.guard()
         rest = [p for p in rest if p is not guard]
 
-    # 边路接应者：READY 时站在边路站位点 (-0.5, circle_radius + 2) 的队友。
+    # 边路接应者：READY 时站在边路站位点 (-1.5, circle_radius) 的队友。
     # 进入开球阶段后锁定人选，避免传球方向在帧间抖动。
     receiver = next(
         (p for p in rest if p.id == getattr(store, "kickoff_receiver", None)),
         None,
     )
     if receiver is None and rest:
-        slot = (-0.5, context.field.circle_radius + 2.0)
+        # 注意：这里的 slot 必须与 _act_ready() 中我方开球 players[2] 的站位
+        # （同样为 (-1.5, circle_radius)）保持一致。若改了 READY 阶段的边路站位，
+        # 这里也要同步修改，否则会按旧位置识别接应者，而接应者已站在新位置。
+        # 开球传球方向直接取接应者当前位置，不需要改方向逻辑。
+        slot = (-1.5, context.field.circle_radius)
         receiver = min(rest, key=lambda p: _player_dist_to_position(p, slot))
     store.kickoff_receiver = receiver.id if receiver is not None else None
 
@@ -951,7 +955,9 @@ def _act_ready(context: Context, players: list[Player]) -> None:
             p3 = players[2]
             p3.action = "ready"
             p3.walk_to(
-                (-0.5, field.circle_radius + 2),
+                # 我方开球边路站位：必须与 _act_our_kickoff() 中识别接应者的
+                # slot 保持一致，改这里时请同步修改那边。
+                (-1.5, field.circle_radius),
                 face=0.0,
                 avoid_ball=True,
                 avoid_robots=True,
