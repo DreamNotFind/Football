@@ -27,6 +27,7 @@ from .param import *
 from .utils.geom import (
     angle_to,
     clamp,
+    clamp_inside_field,
     dist,
     normalize_angle,
     opponent_goal,
@@ -793,6 +794,56 @@ class Player:
         tx = clamp(tx, -half_l + 0.3, half_l)
         ty = clamp(ty, -half_w, half_w)
         self.move_to_position((tx, ty))
+
+    def offer_pass(self) -> None:
+        """Move ahead of the ball as a passing outlet.
+
+        Stands ``PASS_OFFER_AHEAD_M`` toward the opponent goal with a lateral
+        shift toward the field center, clamped inside the field.
+        """
+        ctx = self.context
+        pose = self.pose
+        ball = ctx.ball if ctx is not None else None
+        if ctx is None or ball is None or pose is None:
+            self.stop()
+            return
+        side = -1.0 if ball.y >= 0.0 else 1.0   # 向场地中心一侧偏移
+        tx = ball.x + PASS_OFFER_AHEAD_M
+        ty = ball.y + side * PASS_OFFER_SIDE_M
+        tx = min(tx, ctx.field.length / 2.0 - PASS_OFFER_GOAL_MARGIN_M)
+        tx, ty = clamp_inside_field(ctx, tx, ty, margin=PASS_FIELD_MARGIN_M)
+        self.move_to_position((tx, ty))
+
+    def pass_to(self, target: tuple[float, float] | None) -> None:
+        """Kick the ball toward ``target`` with distance-based pass power."""
+        ctx = self.context
+        pose = self.pose
+        ball = ctx.ball if ctx is not None else None
+        if ctx is None or ball is None or pose is None or target is None:
+            self.stop()
+            return
+        d = dist(ball.x, ball.y, target[0], target[1])
+        power = clamp(
+            PASS_POWER_BASE + PASS_POWER_PER_M * d,
+            PASS_POWER_MIN,
+            PASS_POWER_MAX,
+        )
+        # 记录传球决策，便于分析日志区分射门与传球。
+        self._power_source = "pass"
+        self._kick_plan = {"aim": target, "source": "pass"}
+        self.kick(angle_to(ball.x, ball.y, target[0], target[1]), power)
+
+    def receive_pass(self, target: tuple[float, float] | None) -> None:
+        """Run to ``target`` to meet an incoming pass."""
+        ctx = self.context
+        pose = self.pose
+        if ctx is None or pose is None or target is None:
+            self.stop()
+            return
+        ball = ctx.ball
+        face = angle_to(pose.x, pose.y, ball.x, ball.y) if ball is not None else None
+        self.release_kick()
+        self.walk_to(target, face=face, avoid_ball=False, avoid_robots=True)
 
     def take_kickoff(self, kick_target: tuple[float, float] | None = None) -> None:
         """Stage behind the ball for our restart, then approach and kick."""

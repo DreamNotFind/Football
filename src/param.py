@@ -37,11 +37,11 @@ KICK_POWER_OUR_KICKOFF = 5.0
 # 我方开球传给边路队友时的踢球力度。边路队友站在球侧前方，离边线只有约 1 m，
 # 力度过大会把球直接传出边线送给对方界外球，所以单独用较小力度（下限即 KICK_POWER_MIN）。
 # 使用点：main._act_our_kickoff() 的传球分支。
-KICK_POWER_OUR_KICKOFF_PASS = 2.0
+KICK_POWER_OUR_KICKOFF_PASS = 5.0
 # 我方开球传球方向：偏离中场线、朝对方半场一侧的角度（度）。
 # 0 表示沿中场线纯横向传给边路队友，90 表示朝对方球门方向；取 45 即斜向对方半场约 45°。
 # 使用点：main._act_our_kickoff()。
-KICKOFF_PASS_OFF_MIDLINE_DEG = 45.0
+KICKOFF_PASS_OFF_MIDLINE_DEG = 95.0
 
 # ---- 普通射门力度梯度：按球的纵向位置分档 ----
 # 分界为两侧大禁区线 edge = length/2 - penalty_area_length（ADULT 场为 4.0 m）：
@@ -149,6 +149,54 @@ SHOT_RECORD_SHOT_MIN_SPEED_MPS = 1.5    # 击球后球速至少达到该值 (m/s
 SHOT_RECORD_SHOT_MIN_ACCEL_MPS2 = 1.0   # 击球帧相对上一帧的最小提速 (m/s)
 SHOT_RECORD_SHOT_MIN_PEAK_MPS = 2.0     # 击球后峰值球速下限，排除轻碰/拨球 (m/s)
 SHOT_RECORD_SHOT_PEAK_WINDOW_S = 0.9    # 统计峰值球速的时间窗 (s)
+
+
+# ======================================================================
+# 传球策略 Passing strategy（运动战 / 我方定位球统一走 _act_normal）
+# ======================================================================
+
+# 传球力度：按球到接球点的距离线性估算，再钳制到上下限（满足 KICK_POWER_MIN/MAX）。
+# 使用点：Player.pass_to()。
+PASS_POWER_BASE = 3.0            # 基础力度 (power)
+PASS_POWER_PER_M = 0.5           # 每米增加的力度 (power/m)
+PASS_POWER_MIN = 2.5             # 最小传球力度 (power)
+PASS_POWER_MAX = 6.5             # 最大传球力度 (power)
+
+# 进攻者距球不超过该值时可发起传球（与 KICK_ENTER_M 对齐，避免射门先出脚）。
+PASS_TRIGGER_DIST_M = 2.0
+# 球距对方球门小于该值时优先射门，不传球。
+PASS_SHOOT_ZONE_DIST_M = 4.5
+# 可发起传球时球的最大移动速度，球已在飞行/滚动中不重新组织传球 (m/s)。
+PASS_TRIGGER_MAX_BALL_SPEED_MPS = 1.5
+# 传球距离下限/上限 (m)。
+PASS_MIN_DIST_M = 1.5
+PASS_MAX_DIST_M = 8.5
+
+# 传球线路避让：对手离球到接球点连线小于该值视为线路被封堵 (m)。
+PASS_LANE_CLEARANCE_M = 0.8
+# 线路检查时忽略球附近该长度内的对手（贴脚逼抢不算封堵整条线路）(m)。
+PASS_LANE_START_IGNORE_M = 0.6
+# 接球点附近该距离内没有对手才算空位 (m)。
+PASS_RECEIVER_OPEN_M = 1.0
+
+# 进攻者控球判定：距球不超过该值时，其余非门将队友前插为传球接应点；
+# 否则按原来的 support() 站位防守。使用点：main._act_normal()。
+PASS_POSSESSION_DIST_M = 2.0
+# 接应点相对球的前插距离与横向偏移（向场地中心方向偏移）(m)。
+PASS_OFFER_AHEAD_M = 2.5
+PASS_OFFER_SIDE_M = 1.2
+# 接应点/接球目标与对方球门线、场地边界保留的余量 (m)。
+PASS_OFFER_GOAL_MARGIN_M = 1.0
+PASS_FIELD_MARGIN_M = 0.4
+
+# 传球状态机时限与判定：
+PASS_PENDING_TIMEOUT_S = 1.5     # 等待出脚的最长时间 (s)
+PASS_RELEASE_DIST_M = 0.45       # 球离开传球起点超过该值视为已出脚 (m)
+PASS_FLIGHT_TIMEOUT_S = 3.0      # 出脚后到接球队友接应的最长时间 (s)
+PASS_RECEIVE_DIST_M = 0.8        # 接球者离球小于该值视为接应完成 (m)
+PASS_INTERCEPT_DIST_M = 0.7      # 对手贴球小于该值且更近，视为传球被断 (m)
+PASS_RECEIVE_LEAD_S = 0.25       # 接应跑位时按球速前瞻的时间 (s)
+PASS_COOLDOWN_S = 1.2            # 一次传球结束后的冷却，防止原地反复短传 (s)
 
 
 # ======================================================================

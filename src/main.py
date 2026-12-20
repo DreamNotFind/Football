@@ -125,6 +125,19 @@ class SoccerSimAgent(SoccerAgentMixin, AgentBase):
         store.kickoff_receiver = None # Locked wing receiver ID for our kickoff pass
         store.normal_attacker = None
 
+        # 传球状态机（跨帧记忆）
+        store.pass_passer_id = None
+        store.pass_target_id = None
+        store.pass_start_t = 0.0
+        store.pass_origin = None
+        store.pass_released = False
+        store.pass_release_t = 0.0
+        store.pass_cooldown_until = 0.0
+        store.cur_set_play = None
+        # 上一帧球位置与估计球速，用于判定传球是否出脚及接应跑位前瞻。
+        store.ball_prev = None
+        store.ball_vel = (0.0, 0.0)
+
         # 射门数据记录：后台线程写 shots.jsonl，play() 内只做内存采样。
         store.shot_recorder = ShotRecorder()
 
@@ -144,6 +157,19 @@ class SoccerSimAgent(SoccerAgentMixin, AgentBase):
         phase = get_phase(context)
         store.prev_phase = store.cur_phase
         store.cur_phase = phase
+        _update_ball_motion(context, store)
+
+        # 离开常规/我方定位球阶段时清空传球状态；我方定位球类型切换也清空。
+        if phase not in (Phase.NORMAL, Phase.OUR_SET_PLAY):
+            _clear_pass_state(store)
+            store.cur_set_play = None
+        elif phase == Phase.OUR_SET_PLAY:
+            set_play = get_set_play_type(context)
+            if getattr(store, "cur_set_play", None) != set_play:
+                _clear_pass_state(store)
+            store.cur_set_play = set_play
+        else:
+            store.cur_set_play = None
 
         # 每帧采样射门数据（纯内存操作；开关见 SHOT_RECORD_ENABLED）。
         recorder = getattr(store, "shot_recorder", None)
@@ -263,34 +289,312 @@ def _select_closest_attacker(
     return best
 
 
-def _act_normal(context: Context, players: list[Player], store) -> None:
-    """Assign the nearest player to attack, the next to guard, and others to support.
+def _clear_pass_state(store) -> None:
+    """Reset the cross-frame passing state without touching the cooldown."""
+    store.pass_passer_id = None
+    store.pass_target_id = None
+    store.pass_start_t = 0.0
+    store.pass_origin = None
+    store.pass_released = False
+    store.pass_release_t = 0.0
 
-    ``players`` contains ready players with known poses. Assign and execute
-    their roles directly here.
+
+def _end_pass(store, context: Context, *, failed: bool) -> None:
+    """Finish the current pass attempt and start the cooldown."""
+    _clear_pass_state(store)
+    store.pass_cooldown_until = context.now + PASS_COOLDOWN_S
+
+
+def _update_ball_motion(context: Context, store) -> None:
+    """Estimate ball velocity from consecutive frames for pass logic."""
+    ball = context.ball
+    now = context.now
+    if ball is None:
+        store.ball_prev = None
+        store.ball_vel = (0.0, 0.0)
+        return
+    prev = getattr(store, "ball_prev", None)
+    if prev is None:
+        store.ball_prev = (ball.x, ball.y, now)
+        store.ball_vel = (0.0, 0.0)
+        return
+    px, py, pt = prev
+    dt = now - pt
+    if dt > 0.5:
+        store.ball_vel = (0.0, 0.0)
+    elif dt > 1e-4:
+        store.ball_vel = ((ball.x - px) / dt, (ball.y - py) / dt)
+    store.ball_prev = (ball.x, ball.y, now)
+
+
+def _point_to_segment_info(
+    px: float, py: float, ax: float, ay: float, bx: float, by: float,
+) -> tuple[float, float]:
+    """Return (distance, distance along the segment from A) for a point."""
+    vx, vy = bx - ax, by - ay
+    length2 = vx * vx + vy * vy
+    if length2 < 1e-9:
+        return dist(px, py, ax, ay), 0.0
+    raw_t = ((px - ax) * vx + (py - ay) * vy) / length2
+    t = max(0.0, min(1.0, raw_t))
+    qx, qy = ax + vx * t, ay + vy * t
+    return dist(px, py, qx, qy), t * math.sqrt(length2)
+
+
+def _pass_lane_clear(
+    context: Context, start: tuple[float, float], end: tuple[float, float],
+) -> bool:
+    """Return whether no opponent blocks the pass segment outside the ball area."""
+    length = dist(start[0], start[1], end[0], end[1])
+    if length < 1e-6:
+        return False
+    for r in context.opponents.values():
+        pose = r.pose
+        if pose is None:
+            continue
+        d, along = _point_to_segment_info(
+            pose.x, pose.y, start[0], start[1], end[0], end[1],
+        )
+        if along < PASS_LANE_START_IGNORE_M or along > length:
+            continue
+        if d < PASS_LANE_CLEARANCE_M:
+            return False
+    return True
+
+
+def _nearest_opponent_dist(context: Context, x: float, y: float) -> float:
+    best = math.inf
+    for r in context.opponents.values():
+        pose = r.pose
+        if pose is None:
+            continue
+        best = min(best, dist(x, y, pose.x, pose.y))
+    return best
+
+
+def _select_pass_receiver(
+    context: Context,
+    players: list[Player],
+    attacker: Player,
+    guard: Player | None,
+) -> Player | None:
+    """Select an eligible pass receiver among non-attacker, non-guard teammates."""
+    ball = context.ball
+    if ball is None:
+        return None
+    best: tuple[float, Player] | None = None
+    for p in players:
+        if p is attacker or p is guard or p.pose is None:
+            continue
+        rx, ry = p.pose.x, p.pose.y
+        d = dist(ball.x, ball.y, rx, ry)
+        if d < PASS_MIN_DIST_M or d > PASS_MAX_DIST_M:
+            continue
+        if _nearest_opponent_dist(context, rx, ry) < PASS_RECEIVER_OPEN_M:
+            continue
+        if not _pass_lane_clear(context, (ball.x, ball.y), (rx, ry)):
+            continue
+        # Prefer the most advanced receiver when multiple candidates exist.
+        if best is None or rx > best[0]:
+            best = (rx, p)
+    return None if best is None else best[1]
+
+
+def _maybe_start_pass(
+    context: Context,
+    players: list[Player],
+    attacker: Player,
+    guard: Player | None,
+    store,
+) -> bool:
+    """Start a pass attempt when the attacker has the ball and an outlet is open."""
+    ball = context.ball
+    if ball is None or attacker.pose is None:
+        return False
+    if context.now < getattr(store, "pass_cooldown_until", 0.0):
+        return False
+    if dist(attacker.pose.x, attacker.pose.y, ball.x, ball.y) > PASS_TRIGGER_DIST_M:
+        return False
+    vx, vy = getattr(store, "ball_vel", (0.0, 0.0))
+    if math.hypot(vx, vy) > PASS_TRIGGER_MAX_BALL_SPEED_MPS:
+        return False
+    gx, gy = opponent_goal(context)
+    if dist(ball.x, ball.y, gx, gy) <= PASS_SHOOT_ZONE_DIST_M:
+        return False
+
+    receiver = _select_pass_receiver(context, players, attacker, guard)
+    if receiver is None:
+        return False
+
+    store.pass_passer_id = attacker.id
+    store.pass_target_id = receiver.id
+    store.pass_start_t = context.now
+    store.pass_origin = (ball.x, ball.y)
+    store.pass_released = False
+    store.pass_release_t = 0.0
+    return True
+
+
+def _receive_target(
+    context: Context, receiver: Player, store,
+) -> tuple[float, float] | None:
+    """Pick a point slightly ahead of the rolling ball for the receiver to meet."""
+    ball = context.ball
+    if ball is None or receiver.pose is None:
+        return None
+    vx, vy = getattr(store, "ball_vel", (0.0, 0.0))
+    speed = math.hypot(vx, vy)
+    if speed > 0.2:
+        to_receiver = dist(ball.x, ball.y, receiver.pose.x, receiver.pose.y)
+        lead = min(PASS_RECEIVE_LEAD_S, 0.5 * to_receiver / max(speed, 1e-6))
+        tx = ball.x + vx * lead
+        ty = ball.y + vy * lead
+    else:
+        tx, ty = ball.x, ball.y
+    return clamp_inside_field(context, tx, ty, margin=PASS_FIELD_MARGIN_M)
+
+
+def _run_pass_state(context: Context, players: list[Player], store) -> bool:
+    """Advance the passing state machine and assign roles; True if owned."""
+    target_id = getattr(store, "pass_target_id", None)
+    if target_id is None:
+        return False
+
+    passer = next(
+        (p for p in players if p.id == getattr(store, "pass_passer_id", None)),
+        None,
+    )
+    receiver = next((p for p in players if p.id == target_id), None)
+    ball = context.ball
+    if receiver is None or ball is None:
+        _end_pass(store, context, failed=True)
+        return False
+
+    now = context.now
+    if not getattr(store, "pass_released", False):
+        # 等待出脚：传球者瞄准接应者当前站位，接应者原地等待。
+        if (
+            passer is None
+            or now - store.pass_start_t > PASS_PENDING_TIMEOUT_S
+        ):
+            _end_pass(store, context, failed=True)
+            return False
+        origin = store.pass_origin
+        moved = (
+            origin is not None
+            and dist(ball.x, ball.y, origin[0], origin[1]) >= PASS_RELEASE_DIST_M
+        )
+        if not moved:
+            passer.action = "pass"
+            if receiver.pose is not None:
+                passer.pass_to((receiver.pose.x, receiver.pose.y))
+            else:
+                passer.stop()
+            receiver.action = "pass:wait"
+            receiver.stop()
+            rest = [p for p in players if p is not passer and p is not receiver]
+            if rest:
+                gx, gy = own_goal(context)
+                guard = min(
+                    rest, key=lambda p: _player_dist_to_position(p, (gx, gy)),
+                )
+                guard.guard()
+                for p in rest:
+                    if p is not guard:
+                        p.action = "support"
+                        p.support()
+            return True
+        store.pass_released = True
+        store.pass_release_t = now
+
+    # 已出脚：接应者跑去接应来球。
+    if now - store.pass_release_t > PASS_FLIGHT_TIMEOUT_S:
+        _end_pass(store, context, failed=True)
+        return False
+
+    d_recv = (
+        dist(receiver.pose.x, receiver.pose.y, ball.x, ball.y)
+        if receiver.pose is not None else math.inf
+    )
+    if d_recv <= PASS_RECEIVE_DIST_M:
+        _end_pass(store, context, failed=False)
+        return False
+    opp_d = _nearest_opponent_dist(context, ball.x, ball.y)
+    if opp_d <= PASS_INTERCEPT_DIST_M and opp_d < d_recv:
+        _end_pass(store, context, failed=True)
+        return False
+
+    receiver.action = "receive"
+    receiver.receive_pass(_receive_target(context, receiver, store))
+
+    if passer is not None and passer is not receiver:
+        passer.action = "support"
+        passer.support()
+    rest = [
+        p for p in players
+        if p is not receiver and (passer is None or p is not passer)
+    ]
+    if rest:
+        gx, gy = own_goal(context)
+        guard = min(rest, key=lambda p: _player_dist_to_position(p, (gx, gy)))
+        guard.guard()
+        for p in rest:
+            if p is not guard:
+                p.action = "support"
+                p.support()
+    return True
+
+
+def _act_normal(context: Context, players: list[Player], store) -> None:
+    """Assign attacker/guard/outlet and run the passing state machine.
+
+    ``players`` contains ready players with known poses. The remaining player
+    moves ahead as a pass outlet while we have the ball, otherwise supports.
     """
     if not players:
+        return
+
+    if _run_pass_state(context, players, store):
         return
 
     attacker = _select_closest_attacker(
         context, players, getattr(store, "normal_attacker", None),
     )
     store.normal_attacker = attacker.id
-    attacker.action = "attack"
-    attacker.attack()
 
     # The remaining player nearest our goal becomes the guard.
     rest = [p for p in players if p is not attacker]
+    guard = None
     if rest:
         gx, gy = own_goal(context)
         guard = min(rest, key=lambda p: _player_dist_to_position(p, (gx, gy)))
-        guard.guard()  
         rest = [p for p in rest if p is not guard]
 
-    # All other players support.
+    # 先尝试发起传球；成功则本帧直接进入传球状态机。
+    if _maybe_start_pass(context, players, attacker, guard, store):
+        if _run_pass_state(context, players, store):
+            return
+
+    if guard is not None:
+        guard.guard()
+
+    ball = context.ball
+    can_offer = (
+        ball is not None
+        and attacker.pose is not None
+        and dist(attacker.pose.x, attacker.pose.y, ball.x, ball.y)
+        <= PASS_POSSESSION_DIST_M
+    )
     for p in rest:
-        p.action = "support"
-        p.support()
+        if can_offer:
+            p.action = "outlet"
+            p.offer_pass()
+        else:
+            p.action = "support"
+            p.support()
+
+    attacker.action = "attack"
+    attacker.attack()
 
 
 def _act_our_kickoff(context: Context, players: list[Player], store) -> None:
