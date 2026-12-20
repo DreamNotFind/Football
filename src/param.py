@@ -34,8 +34,7 @@ KICK_POWER_BACKFIELD = 7.0
 # 使用点：main._act_our_kickoff()。
 # 不要把开球力度调得过小，否则球滚不出 0.5 m，我方进球会被判无效。
 KICK_POWER_OUR_KICKOFF = 5.0
-# 我方开球传给边路队友时改用通用传球力度（Player.pass_to() 按球到目标的距离计算，
-# 见下方 PASS_POWER_*），不再单独设置开球角度和力度。
+# 我方开球传给边路队友时的传球参数见下方 KICKOFF_*（提前量、固定力度、固定跑位）。
 
 # ---- 普通射门力度梯度：按球的纵向位置分档 ----
 # 分界为两侧大禁区线 edge = length/2 - penalty_area_length（ADULT 场为 4.0 m）：
@@ -232,6 +231,24 @@ FALLEN_COST = 10.0  # 倒地球员的距离惩罚 (m)
 KICKOFF_STAGE_M = 2.0          # 开球助跑站位距球距离 (m)
 KICKOFF_FRONT_MARGIN = 0.1     # 允许的"超前于球"的纵向误差 (m)
 KICKOFF_LATERAL_TOL = 0.35     # 允许的横向偏差 (m)
+
+# ---- 我方开球：边路接应前跑 + 提前量传球 ----
+# 开球窗口开始时先让接应队友前跑 KICKOFF_RECEIVER_LEAD_S 秒，主罚者再出脚传球。
+# 使用点：main._act_our_kickoff()。
+KICKOFF_RECEIVER_LEAD_S = 1.0  # 开球前接应队友先跑的时间 (s)
+# 开球前（球未出脚时）接应队友的固定前跑点：必须留在本方半场且中圈外（规则 P-02），
+# 这里取本方半场线内 0.45 m、中圈外约 0.6 m 处，避免被判开球前越界/进圈。
+KICKOFF_RECEIVER_STAGE = (-0.45, 2.05)
+# 出脚后接应队友的固定前插目标点（对方半场边路），提前量沿该点方向计算。
+KICKOFF_RECEIVER_TARGET = (2.0, 2.2)
+# 接应目标/前跑点与场地边界的保留余量 (m)。
+KICKOFF_RECEIVER_FIELD_MARGIN_M = 0.4
+# 提前量估算：接应队友跑动速度 (m/s) 与预计球飞行时间 (s)，
+# 提前量 = 速度 × 飞行时间（不超过到固定目标点的剩余距离）。
+KICKOFF_RECEIVER_SPEED_MPS = 1.8
+KICKOFF_PASS_LEAD_S = 0.5
+# 开球传球的固定踢球力度（无量纲 power，经 Player.kick 钳制到 KICK_POWER_MIN/MAX）。
+KICKOFF_PASS_POWER = 4.5
 
 # 开球点的判定半径：球心离开该距离才算"已开球"。
 # 当前策略未使用，预留给我方开球后放行射门的规则判断（m）。

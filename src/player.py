@@ -814,20 +814,29 @@ class Player:
         tx, ty = clamp_inside_field(ctx, tx, ty, margin=PASS_FIELD_MARGIN_M)
         self.move_to_position((tx, ty))
 
-    def pass_to(self, target: tuple[float, float] | None) -> None:
-        """Kick the ball toward ``target`` with distance-based pass power."""
+    def pass_to(
+        self,
+        target: tuple[float, float] | None,
+        power: float | None = None,
+    ) -> None:
+        """Kick the ball toward ``target``.
+
+        Without ``power`` the pass power is derived from the ball-to-target
+        distance; passing an explicit value uses that fixed power instead.
+        """
         ctx = self.context
         pose = self.pose
         ball = ctx.ball if ctx is not None else None
         if ctx is None or ball is None or pose is None or target is None:
             self.stop()
             return
-        d = dist(ball.x, ball.y, target[0], target[1])
-        power = clamp(
-            PASS_POWER_BASE + PASS_POWER_PER_M * d,
-            PASS_POWER_MIN,
-            PASS_POWER_MAX,
-        )
+        if power is None:
+            d = dist(ball.x, ball.y, target[0], target[1])
+            power = clamp(
+                PASS_POWER_BASE + PASS_POWER_PER_M * d,
+                PASS_POWER_MIN,
+                PASS_POWER_MAX,
+            )
         # 记录传球决策，便于分析日志区分射门与传球。
         self._power_source = "pass"
         self._kick_plan = {"aim": target, "source": "pass"}

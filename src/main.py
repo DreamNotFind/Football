@@ -123,6 +123,13 @@ class SoccerSimAgent(SoccerAgentMixin, AgentBase):
         store.cur_phase = None
         store.kickoff_taker = None    # Locked taker ID, reselected for each kickoff
         store.kickoff_receiver = None # Locked wing receiver ID for our kickoff pass
+        # 我方开球：前跑/延迟出脚/提前量传球（跨帧记忆）
+        store.kickoff_start_t = 0.0
+        store.kickoff_kick_t = 0.0
+        store.kickoff_passed = False
+        store.kickoff_pass_done = False
+        store.kickoff_pass_aim = None
+        store.kickoff_origin = None
         store.normal_attacker = None
 
         # 传球状态机（跨帧记忆）
@@ -619,16 +626,67 @@ def _act_normal(
     attacker.attack()
 
 
+def _kickoff_pass_aim(
+    context: Context, receiver: Player,
+) -> tuple[float, float] | None:
+    """Return the lead point for our kickoff pass to the running receiver.
+
+    The receiver runs toward the fixed ``KICKOFF_RECEIVER_TARGET``; the pass
+    aims ``KICKOFF_RECEIVER_SPEED_MPS * KICKOFF_PASS_LEAD_S`` ahead of its
+    current position along that direction, capped at the target so it never
+    overshoots the receiving spot.
+    """
+    pose = receiver.pose
+    if pose is None:
+        return None
+    tx, ty = clamp_inside_field(
+        context,
+        KICKOFF_RECEIVER_TARGET[0],
+        KICKOFF_RECEIVER_TARGET[1],
+        margin=KICKOFF_RECEIVER_FIELD_MARGIN_M,
+    )
+    dx, dy = tx - pose.x, ty - pose.y
+    remaining = math.hypot(dx, dy)
+    if remaining <= 1e-6:
+        return (tx, ty)
+    lead = min(
+        remaining,
+        KICKOFF_RECEIVER_SPEED_MPS * KICKOFF_PASS_LEAD_S,
+    )
+    return (
+        pose.x + dx / remaining * lead,
+        pose.y + dy / remaining * lead,
+    )
+
+
 def _act_our_kickoff(context: Context, players: list[Player], store) -> None:
-    """Pass from our kickoff toward the wing teammate; guard stays at home."""
+    """Run the wing receiver forward before kickoff, then pass with lead.
+
+    Timeline inside ``OUR_KICKOFF``:
+    1. For ``KICKOFF_RECEIVER_LEAD_S`` seconds the receiver runs to the fixed
+       own-half staging point while the taker waits; the guard stays home.
+    2. The taker then passes with fixed power toward the computed lead point
+       (frozen once per kickoff). The receiver keeps waiting at the legal
+       staging point until the ball actually moves.
+    3. Once the ball leaves the kickoff spot the generic pass state machine
+       makes the receiver chase the pass, and continues in normal play if the
+       kickoff phase ends first.
+    """
     if not players:
         return
 
     active_ids = {p.id for p in players}
     if store.prev_phase != Phase.OUR_KICKOFF or store.kickoff_taker not in active_ids:
-        # Select a new taker when entering the kickoff phase.
+        # New kickoff: lock roles and reset the pre-run / lead-pass state.
         store.kickoff_taker = _select_closest_attacker(context, players).id
         store.kickoff_receiver = None
+        store.kickoff_start_t = context.now
+        store.kickoff_kick_t = context.now
+        store.kickoff_passed = False
+        store.kickoff_pass_done = False
+        store.kickoff_pass_aim = None
+        ball = context.ball
+        store.kickoff_origin = (ball.x, ball.y) if ball is not None else None
 
     attacker_id = store.kickoff_taker
     attacker = next((p for p in players if p.id == attacker_id), None)
@@ -636,10 +694,10 @@ def _act_our_kickoff(context: Context, players: list[Player], store) -> None:
         return
 
     rest = [p for p in players if p is not attacker]
+    guard = None
     if rest:
         gx, gy = own_goal(context)
         guard = min(rest, key=lambda p: _player_dist_to_position(p, (gx, gy)))
-        guard.guard()
         rest = [p for p in rest if p is not guard]
 
     # 边路接应者：READY 时站在边路站位点 (-1.5, circle_radius) 的队友。
@@ -652,24 +710,92 @@ def _act_our_kickoff(context: Context, players: list[Player], store) -> None:
         # 注意：这里的 slot 必须与 _act_ready() 中我方开球 players[2] 的站位
         # （同样为 (-1.5, circle_radius)）保持一致。若改了 READY 阶段的边路站位，
         # 这里也要同步修改，否则会按旧位置识别接应者，而接应者已站在新位置。
-        # 开球传球方向直接取接应者当前位置，不需要改方向逻辑。
         slot = (-1.5, context.field.circle_radius)
         receiver = min(rest, key=lambda p: _player_dist_to_position(p, slot))
     store.kickoff_receiver = receiver.id if receiver is not None else None
 
     ball = context.ball
-    if receiver is not None and ball is not None and receiver.pose is not None:
-        # 直接朝边路队友当前位置传球，力度用通用传球的距离公式（Player.pass_to）。
-        attacker.action = "kickoff:pass"
-        attacker.pass_to((receiver.pose.x, receiver.pose.y))
-    else:
-        # 没有边路接应队友时退回原行为。
+    origin = getattr(store, "kickoff_origin", None)
+
+    # 没有边路接应队友（1/2 人）或看不到球：保留原来的保底开球。
+    if receiver is None or ball is None or receiver.pose is None:
+        if guard is not None:
+            guard.guard()
         attacker.action = "kickoff"
         attacker.kick(0.1, KICK_POWER_OUR_KICKOFF)
+        for p in rest:
+            p.action = "stay"
+            p.stop()
+        return
+
+    # 球已离开开球点：转为通用接应状态机，接应队友跑去追球。
+    if (
+        not getattr(store, "kickoff_passed", False)
+        and origin is not None
+        and dist(ball.x, ball.y, origin[0], origin[1]) >= PASS_RELEASE_DIST_M
+    ):
+        store.kickoff_passed = True
+
+    if getattr(store, "kickoff_passed", False):
+        if getattr(store, "kickoff_pass_done", False):
+            _act_normal(context, players, store, allow_pass=False)
+            return
+        store.pass_passer_id = attacker.id
+        store.pass_target_id = receiver.id
+        store.pass_origin = origin
+        store.pass_start_t = getattr(store, "kickoff_kick_t", context.now)
+        store.pass_released = True
+        store.pass_release_t = context.now
+        if _run_pass_state(context, players, store):
+            return
+        store.kickoff_pass_done = True
+        _act_normal(context, players, store, allow_pass=False)
+        return
+
+    if guard is not None:
+        guard.guard()
+
+    stage = clamp_inside_field(
+        context,
+        KICKOFF_RECEIVER_STAGE[0],
+        KICKOFF_RECEIVER_STAGE[1],
+        margin=KICKOFF_RECEIVER_FIELD_MARGIN_M,
+    )
+    elapsed = context.now - getattr(store, "kickoff_start_t", context.now)
+
+    if elapsed < KICKOFF_RECEIVER_LEAD_S:
+        # 开球前：接应队友先跑到固定前跑点，主罚者原地等待。
+        attacker.action = "kickoff:wait"
+        attacker.stop()
+        receiver.action = "kickoff:run"
+        receiver.move_to_position(stage)
+    else:
+        # 出脚：方向按第一次计算的提前量落点冻结，力度固定。
+        if getattr(store, "kickoff_pass_aim", None) is None:
+            store.kickoff_pass_aim = _kickoff_pass_aim(context, receiver)
+            store.kickoff_kick_t = context.now
+        aim = store.kickoff_pass_aim
+        attacker.action = "kickoff:pass"
+        if aim is not None:
+            attacker.pass_to(aim, KICKOFF_PASS_POWER)
+        else:
+            attacker.stop()
+        # 球真正离脚前，接应队友保持在合规的前跑点，不能进中圈/越半场。
+        receiver.action = "kickoff:receive"
+        receiver.move_to_position(stage)
+        # 预登记本次开球传球：若阶段在球移动判定前就切到 NORMAL，
+        # 由 _act_normal() 的传球状态机继续让接应队友追球。
+        store.pass_passer_id = attacker.id
+        store.pass_target_id = receiver.id
+        store.pass_origin = origin
+        store.pass_start_t = getattr(store, "kickoff_kick_t", context.now)
+        store.pass_released = True
+        store.pass_release_t = context.now
 
     for p in rest:
-        p.action = "kickoff:receive" if p is receiver else "stay"
-        p.stop()
+        if p is not receiver:
+            p.action = "stay"
+            p.stop()
 
 
 def _act_opp_kickoff(context: Context, players: list[Player]) -> None:
