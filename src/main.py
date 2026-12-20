@@ -134,6 +134,13 @@ class SoccerSimAgent(SoccerAgentMixin, AgentBase):
         store.pass_release_t = 0.0
         store.pass_cooldown_until = 0.0
         store.cur_set_play = None
+        # 我方定位球传球跑位（跨帧记忆）
+        store.set_play_pass_type = None
+        store.set_play_done = False
+        store.set_play_passer_id = None
+        store.set_play_receiver_id = None
+        store.set_play_target = None
+        store.set_play_origin = None
         # 上一帧球位置与估计球速，用于判定传球是否出脚及接应跑位前瞻。
         store.ball_prev = None
         store.ball_vel = (0.0, 0.0)
@@ -297,6 +304,16 @@ def _clear_pass_state(store) -> None:
     store.pass_origin = None
     store.pass_released = False
     store.pass_release_t = 0.0
+
+
+def _clear_set_play_state(store) -> None:
+    """Reset cross-frame state for our set-play pass routine."""
+    store.set_play_pass_type = None
+    store.set_play_done = False
+    store.set_play_passer_id = None
+    store.set_play_receiver_id = None
+    store.set_play_target = None
+    store.set_play_origin = None
 
 
 def _end_pass(store, context: Context, *, failed: bool) -> None:
@@ -545,16 +562,20 @@ def _run_pass_state(context: Context, players: list[Player], store) -> bool:
     return True
 
 
-def _act_normal(context: Context, players: list[Player], store) -> None:
+def _act_normal(
+    context: Context, players: list[Player], store, allow_pass: bool = True,
+) -> None:
     """Assign attacker/guard/outlet and run the passing state machine.
 
     ``players`` contains ready players with known poses. The remaining player
     moves ahead as a pass outlet while we have the ball, otherwise supports.
+    ``allow_pass=False`` forces shooting set plays (direct free kick, penalty)
+    to shoot instead of passing.
     """
     if not players:
         return
 
-    if _run_pass_state(context, players, store):
+    if allow_pass and _run_pass_state(context, players, store):
         return
 
     attacker = _select_closest_attacker(
@@ -571,7 +592,7 @@ def _act_normal(context: Context, players: list[Player], store) -> None:
         rest = [p for p in rest if p is not guard]
 
     # 先尝试发起传球；成功则本帧直接进入传球状态机。
-    if _maybe_start_pass(context, players, attacker, guard, store):
+    if allow_pass and _maybe_start_pass(context, players, attacker, guard, store):
         if _run_pass_state(context, players, store):
             return
 
@@ -580,7 +601,8 @@ def _act_normal(context: Context, players: list[Player], store) -> None:
 
     ball = context.ball
     can_offer = (
-        ball is not None
+        allow_pass
+        and ball is not None
         and attacker.pose is not None
         and dist(attacker.pose.x, attacker.pose.y, ball.x, ball.y)
         <= PASS_POSSESSION_DIST_M
@@ -662,17 +684,184 @@ def _act_opp_kickoff(context: Context, players: list[Player]) -> None:
         p.walk_to(target, avoid_ball=True, avoid_robots=True)
 
 
+def _set_play_target_open(
+    context: Context, ball, target: tuple[float, float] | None,
+) -> bool:
+    """Return whether ``target`` is open and its pass lane from the ball is clear."""
+    if target is None or ball is None:
+        return False
+    if _nearest_opponent_dist(context, target[0], target[1]) < SET_PLAY_RECEIVER_OPEN_M:
+        return False
+    return _pass_lane_clear(context, (ball.x, ball.y), target)
+
+
+def _pick_set_play_target(
+    context: Context, ball,
+) -> tuple[float, float] | None:
+    """Pick an open forward target for the set-play receiver.
+
+    Samples a fan from the ball toward the opponent goal. Candidates with a
+    clear pass lane and no opponent nearby are preferred; among them the one
+    nearest the opponent goal (most forward) wins. If none is fully open, the
+    best fallback (clear lane, then largest opponent gap) is returned so the
+    receiver still advances and re-evaluates next frame.
+    """
+    if ball is None:
+        return None
+    gx, gy = opponent_goal(context)
+    base = angle_to(ball.x, ball.y, gx, gy)
+    spread = math.radians(SET_PLAY_RECEIVER_ANGLE_SPREAD_DEG)
+    step = max(SET_PLAY_RECEIVER_ANGLE_STEP_DEG, 1e-3)
+    fan_steps = max(1, int(round(2.0 * SET_PLAY_RECEIVER_ANGLE_SPREAD_DEG / step)))
+    best_open: tuple[float, float] | None = None
+    best_open_key = None
+    best_any: tuple[float, float] | None = None
+    best_any_key = None
+    radius = SET_PLAY_RECEIVER_MIN_DIST_M
+    while radius <= SET_PLAY_RECEIVER_MAX_DIST_M + 1e-6:
+        for i in range(fan_steps + 1):
+            offset = -spread + 2.0 * spread * (i / fan_steps)
+            cx = ball.x + radius * math.cos(base + offset)
+            cy = ball.y + radius * math.sin(base + offset)
+            cx, cy = clamp_inside_field(
+                context, cx, cy, margin=SET_PLAY_RECEIVER_FIELD_MARGIN_M,
+            )
+            d = dist(ball.x, ball.y, cx, cy)
+            if (
+                d < SET_PLAY_RECEIVER_MIN_DIST_M - 1e-6
+                or d > SET_PLAY_RECEIVER_MAX_DIST_M + 1e-6
+            ):
+                continue
+            goal_d = dist(cx, cy, gx, gy)
+            lane = _pass_lane_clear(context, (ball.x, ball.y), (cx, cy))
+            opp = _nearest_opponent_dist(context, cx, cy)
+            if lane and opp >= SET_PLAY_RECEIVER_OPEN_M:
+                key = (-goal_d, -d)
+                if best_open_key is None or key > best_open_key:
+                    best_open_key = key
+                    best_open = (cx, cy)
+            else:
+                key = (1.0 if lane else 0.0, min(opp, SET_PLAY_RECEIVER_OPEN_M), -goal_d)
+                if best_any_key is None or key > best_any_key:
+                    best_any_key = key
+                    best_any = (cx, cy)
+        radius += SET_PLAY_RECEIVER_RADIUS_STEP_M
+    return best_open if best_open is not None else best_any
+
+
+def _act_our_set_play_pass(
+    context: Context, players: list[Player], store, set_play: SetPlay,
+) -> None:
+    """Our set play via pass: receiver runs to an open forward spot, then pass."""
+    same_session = (
+        getattr(store, "prev_phase", None) == Phase.OUR_SET_PLAY
+        and getattr(store, "set_play_pass_type", None) == set_play
+    )
+    if not same_session:
+        _clear_set_play_state(store)
+        store.set_play_pass_type = set_play
+    elif getattr(store, "set_play_done", False):
+        # 本定位球已发球，后续帧交给常规对攻逻辑，直到裁判清空定位球状态。
+        _act_normal(context, players, store)
+        return
+
+    ball = context.ball
+    if not players or ball is None:
+        for p in players:
+            p.action = "set_play:wait"
+            p.stop()
+        return
+
+    origin = getattr(store, "set_play_origin", None)
+    if origin is None:
+        store.set_play_origin = (ball.x, ball.y)
+    elif dist(ball.x, ball.y, origin[0], origin[1]) >= PASS_RELEASE_DIST_M:
+        # 已发球：交给常规对攻逻辑，直到裁判清空定位球状态。
+        store.set_play_done = True
+        _act_normal(context, players, store)
+        return
+
+    active_ids = {p.id for p in players}
+    if getattr(store, "set_play_passer_id", None) not in active_ids:
+        store.set_play_passer_id = _select_closest_attacker(context, players).id
+        store.set_play_receiver_id = None
+        store.set_play_target = None
+    passer = next(p for p in players if p.id == store.set_play_passer_id)
+
+    others = [p for p in players if p is not passer]
+    guard: Player | None = None
+    candidates = others
+    if len(others) >= 2:
+        gx, gy = own_goal(context)
+        guard = min(others, key=lambda p: _player_dist_to_position(p, (gx, gy)))
+        candidates = [p for p in others if p is not guard]
+
+    if not candidates:
+        # 没有接应队友：退回常规进攻（仍按定位球力度出脚）。
+        _clear_set_play_state(store)
+        _act_normal(context, players, store, allow_pass=False)
+        return
+
+    receiver = next(
+        (p for p in candidates if p.id == getattr(store, "set_play_receiver_id", None)),
+        None,
+    )
+    if receiver is None:
+        receiver = next((p for p in candidates if p.pose is not None), candidates[0])
+        store.set_play_receiver_id = receiver.id
+        store.set_play_target = None
+
+    target = getattr(store, "set_play_target", None)
+    if target is None or not _set_play_target_open(context, ball, target):
+        target = _pick_set_play_target(context, ball)
+        store.set_play_target = target
+
+    if guard is not None:
+        guard.guard()
+
+    if target is None or receiver.pose is None:
+        passer.action = "set_play:wait"
+        passer.stop()
+        receiver.action = "set_play:wait"
+        receiver.stop()
+        return
+
+    arrived = (
+        dist(receiver.pose.x, receiver.pose.y, target[0], target[1])
+        <= SET_PLAY_RECEIVER_ARRIVE_M
+    )
+    if arrived and _set_play_target_open(context, ball, target):
+        # 接应者到位且目标仍开阔，主罚者再传球。
+        passer.action = "set_play:pass"
+        passer.pass_to((receiver.pose.x, receiver.pose.y))
+        receiver.action = "set_play:ready"
+        receiver.stop()
+    else:
+        # 等待接应者跑位到位；发球前主罚者原地不动。
+        passer.action = "set_play:wait"
+        passer.stop()
+        receiver.action = "set_play:run"
+        receiver.move_to_position(target)
+
+
 def _act_our_set_play(context: Context, players: list[Player], store) -> None:
-    """Dispatch our set play by type. TODO: add strategy; defaults to normal."""
+    """Dispatch our set play by type.
+
+    Direct free kicks and penalty kicks shoot; throw-ins, corners, goal kicks
+    and indirect free kicks pass after the receiver reaches an open spot.
+    """
     set_play = get_set_play_type(context)
-    if set_play == SetPlay.THROW_IN:
-        _act_normal(context, players, store)
+    if set_play in (SetPlay.DIRECT_FREE_KICK, SetPlay.PENALTY_KICK):
+        _clear_set_play_state(store)
+        _act_normal(context, players, store, allow_pass=False)
         return
-    if set_play == SetPlay.CORNER_KICK:
-        _act_normal(context, players, store)
-        return
-    if set_play == SetPlay.GOAL_KICK:
-        _act_normal(context, players, store)
+    if set_play in (
+        SetPlay.THROW_IN,
+        SetPlay.CORNER_KICK,
+        SetPlay.GOAL_KICK,
+        SetPlay.INDIRECT_FREE_KICK,
+    ):
+        _act_our_set_play_pass(context, players, store, set_play)
         return
     _act_normal(context, players, store)
 

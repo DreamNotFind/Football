@@ -146,12 +146,13 @@ SHOT_RECORD_SHOT_PEAK_WINDOW_S = 0.9    # 统计峰值球速的时间窗 (s)
 
 
 # ======================================================================
-# 传球策略 Passing strategy（运动战 / 我方定位球统一走 _act_normal）
+# 传球策略 Passing strategy
+# （运动战走 main._act_normal；我方定位球除直接任意球、点球外用定位球传球跑位）
 # ======================================================================
 
 # 传球力度：按球到接球点的距离线性估算，再钳制到上下限（满足 KICK_POWER_MIN/MAX）。
 # 使用点：Player.pass_to()。
-PASS_POWER_BASE = 3.0            # 基础力度 (power)
+PASS_POWER_BASE = 0.0            # 基础力度 (power)
 PASS_POWER_PER_M = 0.5           # 每米增加的力度 (power/m)
 PASS_POWER_MIN = 2.5             # 最小传球力度 (power)
 PASS_POWER_MAX = 6.5             # 最大传球力度 (power)
@@ -191,6 +192,20 @@ PASS_RECEIVE_DIST_M = 0.8        # 接球者离球小于该值视为接应完成
 PASS_INTERCEPT_DIST_M = 0.7      # 对手贴球小于该值且更近，视为传球被断 (m)
 PASS_RECEIVE_LEAD_S = 0.25       # 接应跑位时按球速前瞻的时间 (s)
 PASS_COOLDOWN_S = 1.2            # 一次传球结束后的冷却，防止原地反复短传 (s)
+
+
+# ---- 我方定位球传球（界外球、角球、球门球、间接任意球）----
+# 接应队友先跑到对方球门方向的开阔位置，到位后主罚者再传球。
+# 候选点以球为圆心、朝对方球门方向扇形采样，优先选离对方球门最近且
+# 无人封堵线路的点。使用点：main._pick_set_play_target()。
+SET_PLAY_RECEIVER_MIN_DIST_M = 2.0       # 接应目标距球最小距离 (m)
+SET_PLAY_RECEIVER_MAX_DIST_M = 7.0       # 接应目标距球最大距离 (m)
+SET_PLAY_RECEIVER_RADIUS_STEP_M = 1.0    # 采样半径步长 (m)
+SET_PLAY_RECEIVER_ANGLE_SPREAD_DEG = 75.0  # 相对朝对方球门方向的扇形半角 (度)
+SET_PLAY_RECEIVER_ANGLE_STEP_DEG = 15.0    # 扇形角度采样步长 (度)
+SET_PLAY_RECEIVER_OPEN_M = 1.2           # 接应目标附近无对手的判定距离 (m)
+SET_PLAY_RECEIVER_ARRIVE_M = 0.3         # 接应者距目标小于该值视为到位 (m)
+SET_PLAY_RECEIVER_FIELD_MARGIN_M = 0.5   # 接应目标离边线的余量 (m)
 
 
 # ======================================================================
